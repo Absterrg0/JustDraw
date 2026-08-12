@@ -17,23 +17,16 @@ import {
 } from "@/core/editor/model";
 import { migrateLegacyDocument, parseDocument } from "@/core/editor/persistence";
 import { libraryPreset } from "@/core/editor/templates";
-import { isHelpShortcut, toolForShortcut } from "@/core/editor/shortcuts";
+import { isHelpShortcut, shortcutForTool, TOOL_SHORTCUTS, toolForShortcut, type ToolShortcut } from "@/core/editor/shortcuts";
 import type { ElementStyle, Point, SceneDocument, SceneElement, Tool, Viewport } from "@/core/editor/types";
 
-const TOOLS: { id: Tool; label: string; shortcut: string; group: "navigate" | "draw" | "insert"; icon: React.ComponentType<{ size?: number; strokeWidth?: number }> }[] = [
-  { id: "select", label: "Select", shortcut: "V", group: "navigate", icon: MousePointer2 },
-  { id: "hand", label: "Hand", shortcut: "H", group: "navigate", icon: Hand },
-  { id: "rectangle", label: "Rectangle", shortcut: "R", group: "draw", icon: Box },
-  { id: "ellipse", label: "Ellipse", shortcut: "O", group: "draw", icon: Circle },
-  { id: "diamond", label: "Diamond", shortcut: "D", group: "draw", icon: Diamond },
-  { id: "arrow", label: "Arrow", shortcut: "A", group: "draw", icon: Waypoints },
-  { id: "line", label: "Line", shortcut: "L", group: "draw", icon: Slash },
-  { id: "freehand", label: "Pencil", shortcut: "P", group: "draw", icon: Pencil },
-  { id: "text", label: "Text", shortcut: "T", group: "draw", icon: Type },
-  { id: "note", label: "Note", shortcut: "N", group: "draw", icon: StickyNote },
-  { id: "eraser", label: "Eraser", shortcut: "E", group: "draw", icon: Eraser },
-  { id: "library", label: "Library", shortcut: "", group: "insert", icon: Library },
-];
+const TOOL_ICONS: Record<Tool, React.ComponentType<{ size?: number; strokeWidth?: number }>> = {
+  select: MousePointer2, hand: Hand, rectangle: Box, ellipse: Circle, diamond: Diamond, arrow: Waypoints,
+  line: Slash, freehand: Pencil, text: Type, note: StickyNote, eraser: Eraser, library: Library,
+};
+type ToolbarTool = ToolShortcut | { id: "library"; label: string; group: "insert" };
+const LIBRARY_TOOL: ToolbarTool = { id: "library", label: "Library", group: "insert" };
+const TOOLBAR_TOOLS: readonly ToolbarTool[] = [...TOOL_SHORTCUTS, LIBRARY_TOOL];
 
 const MOBILE_TOOL_LABELS: Partial<Record<Tool, string>> = {
   rectangle: "Box",
@@ -103,6 +96,7 @@ export default function Editor() {
   const [mobileToolsOpen, setMobileToolsOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
+  const [toolCoach, setToolCoach] = useState<ToolShortcut | null>(null);
   const [showDots, setShowDots] = useState(false);
   const [saved, setSaved] = useState(true);
   const [ready, setReady] = useState(false);
@@ -117,11 +111,14 @@ export default function Editor() {
   const svgRef = useRef<SVGSVGElement>(null);
   const importRef = useRef<HTMLInputElement>(null);
   const clipboardRef = useRef<SceneElement[]>([]);
+  const toolCoachTimer = useRef<number | null>(null);
   const elements = transient ?? history.present;
   const sceneViewRef = useRef({ elements: history.present, viewport });
   const selectedElements = useMemo(() => elements.filter((element) => selectedIds.includes(element.id)), [elements, selectedIds]);
   const selected = selectedElements.length === 1 ? selectedElements[0] : null;
-  const stylePanelVisible = selectedElements.length > 0 || !["select", "hand", "eraser", "library"].includes(tool);
+  // A chosen tool changes the cursor and drawing mode only. Style controls are
+  // reserved for something the person has actually selected or just created.
+  const stylePanelVisible = selectedElements.length > 0;
   const inspectorStyle = selected?.style ?? selectedElements[0]?.style ?? currentStyle;
 
   useEffect(() => {
@@ -184,6 +181,27 @@ export default function Editor() {
     return () => window.clearTimeout(timer);
   }, [history.present, ready, showDots, title, viewport]);
 
+  const dismissToolCoach = useCallback(() => {
+    if (toolCoachTimer.current) window.clearTimeout(toolCoachTimer.current);
+    toolCoachTimer.current = null;
+    setToolCoach(null);
+  }, []);
+
+  const showToolCoach = useCallback((next: Tool) => {
+    const shortcut = shortcutForTool(next);
+    if (!shortcut) return dismissToolCoach();
+    if (toolCoachTimer.current) window.clearTimeout(toolCoachTimer.current);
+    setToolCoach(shortcut);
+    toolCoachTimer.current = window.setTimeout(() => {
+      setToolCoach(null);
+      toolCoachTimer.current = null;
+    }, 4200);
+  }, [dismissToolCoach]);
+
+  useEffect(() => () => {
+    if (toolCoachTimer.current) window.clearTimeout(toolCoachTimer.current);
+  }, []);
+
   const clientPoint = useCallback((event: { clientX: number; clientY: number }) => {
     const rect = boardRef.current?.getBoundingClientRect();
     return { x: event.clientX - (rect?.left ?? 0), y: event.clientY - (rect?.top ?? 0) };
@@ -193,11 +211,14 @@ export default function Editor() {
   const chooseTool = useCallback((next: Tool) => {
     setHasInteracted(true);
     toolRef.current = next;
+    setSelectedIds([]);
+    setInspectorOpen(false);
     if (next === "library") { setLibraryOpen((open) => !open); setTool("library"); }
     else { setTool(next); setLibraryOpen(false); }
     setMenuOpen(false);
     setMobileToolsOpen(false);
-  }, []);
+    showToolCoach(next);
+  }, [showToolCoach]);
 
   const toggleToolLock = useCallback(() => {
     setHasInteracted(true);
@@ -225,6 +246,7 @@ export default function Editor() {
     if (event.button !== 0 && event.button !== 1) return;
     if ((event.target as Element).closest("button, input, textarea, select, .selection-box")) return;
     setHasInteracted(true);
+    dismissToolCoach();
     const screen = clientPoint(event); const world = screenToWorld(screen, viewport);
     event.currentTarget.setPointerCapture(event.pointerId);
     const activeTool = toolRef.current;
@@ -240,10 +262,11 @@ export default function Editor() {
     if (activeTool === "library") { setLibraryOpen(true); return; }
     if (activeTool === "text" || activeTool === "note") { beginText(world, activeTool); return; }
     interactionRef.current = { mode: "draw", start: world, kind: activeTool, points: activeTool === "freehand" ? [{ ...world, pressure: event.pointerType === "pen" ? event.pressure : undefined }] : undefined, seed: Math.floor(Math.random() * 100_000), style: { ...currentStyle }, pointerType: event.pointerType };
-  }, [beginErase, beginText, clientPoint, currentStyle, spacePressed, viewport]);
+  }, [beginErase, beginText, clientPoint, currentStyle, dismissToolCoach, spacePressed, viewport]);
 
   const handleElementPointerDown = useCallback((event: React.PointerEvent<SVGGElement>, element: SceneElement) => {
     setHasInteracted(true);
+    dismissToolCoach();
     if (spacePressed) { event.stopPropagation(); boardRef.current?.setPointerCapture(event.pointerId); interactionRef.current = { mode: "pan", startScreen: clientPoint(event), viewport }; return; }
     if (tool === "eraser") { event.stopPropagation(); beginErase(event.pointerId, eventWorld(event), element); return; }
     if (tool !== "select") return;
@@ -252,7 +275,7 @@ export default function Editor() {
     const ids = selectedIds.includes(element.id) ? selectedIds : [element.id];
     setSelectedIds(ids); setInspectorOpen(true);
     interactionRef.current = { mode: "move", start: eventWorld(event), ids, original: history.present };
-  }, [beginErase, clientPoint, eventWorld, history.present, selectedIds, spacePressed, tool, viewport]);
+  }, [beginErase, clientPoint, dismissToolCoach, eventWorld, history.present, selectedIds, spacePressed, tool, viewport]);
 
   const handleResizeDown = useCallback((event: React.PointerEvent<SVGCircleElement>, handle: Handle) => {
     if (!selected) return; event.stopPropagation(); boardRef.current?.setPointerCapture(event.pointerId);
@@ -408,12 +431,20 @@ export default function Editor() {
       </div>
 
       <nav className="floating-island tool-island" aria-label="Drawing tools">
-        {TOOLS.map(({ id, label, shortcut, group, icon: Icon }, index) => <div key={id} className={`tool-slot group-${group}${index > 0 && TOOLS[index - 1].group !== group ? " group-start" : ""}`} data-tool={id}><button className={tool === id || (id === "library" && libraryOpen) ? "is-active" : ""} onClick={() => chooseTool(id)} aria-label={`${label}${shortcut ? ` (${shortcut})` : ""}`} title={shortcut ? `${label} — press ${shortcut}` : `${label} — starter shapes and scenes`}><Icon size={18} strokeWidth={1.85}/><span className="tool-label">{MOBILE_TOOL_LABELS[id] ?? label}</span></button></div>)}
+        {TOOLBAR_TOOLS.map(({ id, label, group }, index) => {
+          const shortcut = shortcutForTool(id);
+          const Icon = TOOL_ICONS[id];
+          return <div key={id} className={`tool-slot group-${group}${index > 0 && TOOLBAR_TOOLS[index - 1].group !== group ? " group-start" : ""}`} data-tool={id}>
+            <button className={tool === id || (id === "library" && libraryOpen) ? "is-active" : ""} onClick={() => chooseTool(id)} aria-label={`${label}${shortcut ? ` (${shortcut.key})` : ""}`} aria-keyshortcuts={shortcut?.key} aria-pressed={tool === id || (id === "library" && libraryOpen)} title={shortcut ? `${label} — ${shortcut.key}` : "Library — starter shapes and scenes"}>
+              <Icon size={18} strokeWidth={1.85}/><span className="tool-label">{MOBILE_TOOL_LABELS[id] ?? label}</span>{shortcut && <kbd className="tool-keycap" aria-hidden="true">{shortcut.key}</kbd>}
+            </button>
+          </div>;
+        })}
         <div className="tool-slot mobile-more"><button className={mobileToolsOpen ? "is-active" : ""} onClick={() => setMobileToolsOpen((open) => !open)} aria-label="More tools" aria-expanded={mobileToolsOpen}><MoreHorizontal size={20}/><span className="tool-label">More</span></button></div>
       </nav>
 
       {mobileToolsOpen && <div className="floating-island mobile-tool-menu" aria-label="More drawing tools">
-        {TOOLS.filter(({ id }) => !["select", "rectangle", "arrow", "freehand", "eraser"].includes(id)).map(({ id, label, icon: Icon }) => <button key={id} className={tool === id ? "is-active" : ""} onClick={() => chooseTool(id)}><Icon size={18}/><span>{label}</span></button>)}
+        {TOOLBAR_TOOLS.filter(({ id }) => !["select", "rectangle", "arrow", "freehand", "eraser"].includes(id)).map(({ id, label }) => { const Icon = TOOL_ICONS[id]; return <button key={id} className={tool === id ? "is-active" : ""} onClick={() => chooseTool(id)}><Icon size={18}/><span>{label}</span></button>; })}
       </div>}
 
       <div className="floating-island top-actions"><div className="undo-group"><button className="icon-button" disabled={!history.past.length} onClick={undo} aria-label="Undo" title="Undo (⌘Z)"><Undo2 size={17}/></button><button className="icon-button" disabled={!history.future.length} onClick={redo} aria-label="Redo" title="Redo (⇧⌘Z)"><Redo2 size={17}/></button></div><div className="menu-wrap"><button className="export-button" onClick={() => setExportOpen((open) => !open)}><Download size={15}/><span>Export</span></button>{exportOpen && <div className="popover export-popover"><button onClick={exportPng}><ImageDown size={16}/><span><b>PNG image</b><small>High-resolution · 2×</small></span></button><button onClick={exportSvg}><ArrowDownToLine size={16}/><span><b>SVG vector</b><small>Editable and scalable</small></span></button><button onClick={exportJson}><FileJson size={16}/><span><b>JustDraw file</b><small>Keep editing later</small></span></button></div>}</div></div>
@@ -430,17 +461,18 @@ export default function Editor() {
             </g>
           </svg>
           {ready && !elements.length && !hasInteracted && <p className="empty-hint" aria-hidden="true">Choose a tool to start <span>·</span> ? for shortcuts</p>}
+          {toolCoach && <div className="tool-coach" role="status" aria-live="polite" aria-atomic="true"><span><b>{toolCoach.label} selected</b><kbd>{toolCoach.key}</kbd></span><small>{toolCoach.coach}</small></div>}
           {textEditor && textPosition && <textarea autoFocus className="text-editor" style={textPosition} value={textEditor.value} onChange={(event) => setTextEditor({ ...textEditor, value: event.target.value })} onPointerDown={(event) => event.stopPropagation()} onBlur={finishText} onKeyDown={(event) => { if ((event.metaKey || event.ctrlKey) && event.key === "Enter") { event.preventDefault(); finishText(); } if (event.key === "Escape") { event.preventDefault(); if (textEditor.isNew) { commit(history.present.filter((element) => element.id !== textEditor.id)); setSelectedIds([]); } setTextEditor(null); } }} placeholder="Type something…" aria-label="Edit text"/>}
           {selectedElements.length > 0 && tool === "select" && <div className="selection-actions"><span>{selectedElements.length === 1 ? selected?.kind : `${selectedElements.length} items`}</span><button onClick={duplicateSelected} title="Duplicate (⌘D)"><Copy size={14}/></button><button onClick={deleteSelected} title="Delete"><Trash2 size={14}/></button></div>}
           <div className="zoom-controls"><button onClick={() => setZoom(viewport.zoom - .1)} aria-label="Zoom out"><Minus size={16}/></button><button className="zoom-value" onClick={() => setZoom(1)}>{Math.round(viewport.zoom * 100)}%</button><button onClick={() => setZoom(viewport.zoom + .1)} aria-label="Zoom in"><Plus size={16}/></button><span/><button onClick={fit} aria-label="Fit to content" title="Fit to content (0)"><Focus size={16}/></button></div>
-          <div className="canvas-actions"><button className={showDots ? "active" : ""} onClick={() => setShowDots((value) => !value)} aria-label="Toggle dot grid" title="Toggle canvas dots"><Grid2X2 size={15}/></button><button onClick={() => setHelpOpen(true)} aria-label="Keyboard shortcuts" title="Shortcuts (?)"><HelpCircle size={15}/></button></div>
-          <button className="mobile-properties" onClick={() => setInspectorOpen(true)} aria-label="Open styles"><SlidersHorizontal size={17}/></button>
+          <div className="canvas-actions"><button className={showDots ? "active" : ""} onClick={() => setShowDots((value) => !value)} aria-label="Toggle dot grid" title="Toggle canvas dots"><Grid2X2 size={15}/></button><button className="shortcut-help-button" onClick={() => setHelpOpen(true)} aria-label="Keyboard shortcuts" title="Keyboard shortcuts (?)"><HelpCircle size={15}/><span>Shortcuts</span><kbd aria-hidden="true">?</kbd></button></div>
+          {stylePanelVisible && <button className="mobile-properties" onClick={() => setInspectorOpen(true)} aria-label="Open styles"><SlidersHorizontal size={17}/></button>}
         </div>
         <Inspector element={selected} selectionCount={selectedElements.length} style={inspectorStyle} visible={stylePanelVisible} open={inspectorOpen} onClose={() => setInspectorOpen(false)} onStyle={updateStyle} toolLocked={toolLocked} onToggleToolLock={toggleToolLock} onLabel={updateSelectedLabel} onAction={arrange}/>
       </div>
       <input ref={importRef} hidden type="file" accept=".json,.justdraw.json,application/json" onChange={importJson}/>
       {(libraryOpen || inspectorOpen) && <button className="drawer-scrim" onClick={() => { setLibraryOpen(false); setInspectorOpen(false); }} aria-label="Close panel"/>}
-      {helpOpen && <div className="modal-backdrop" role="presentation" onMouseDown={() => setHelpOpen(false)}><section className="help-dialog" role="dialog" aria-modal="true" aria-labelledby="help-title" onMouseDown={(event) => event.stopPropagation()}><header><div><span className="eyebrow">SHORTCUTS</span><h2 id="help-title">A few keys, right when you need them.</h2></div><button className="icon-button" onClick={() => setHelpOpen(false)} aria-label="Close help"><X size={18}/></button></header><div className="help-grid"><div><h3>Draw</h3>{[["R / O / D","Rectangle, ellipse, diamond"],["A / L","Arrow, line"],["P","Pencil"],["T / N","Text, note"],["E","Use the eraser"]].map(([keys,label]) => <p key={label}><kbd>{keys}</kbd><span>{label}</span></p>)}</div><div><h3>Navigate</h3>{[["V","Select"],["H","Hand tool"],["Space","Hold to pan"],["0","Fit content"],["?","Open this guide"]].map(([keys,label]) => <p key={label}><kbd>{keys}</kbd><span>{label}</span></p>)}</div><div><h3>Edit</h3>{[["⌘ / Ctrl Z","Undo"],["⌘ / Ctrl ⇧ Z","Redo"],["⌘ / Ctrl A","Select all"],["⌘ / Ctrl D","Duplicate"],["Arrow keys","Nudge selected"],["Esc","Cancel or select"]].map(([keys,label]) => <p key={label}><kbd>{keys}</kbd><span>{label}</span></p>)}</div></div><footer><RotateCcw size={15}/><span>Your board saves locally in this browser. Text fields keep their own typing shortcuts.</span></footer></section></div>}
+      {helpOpen && <div className="modal-backdrop" role="presentation" onMouseDown={() => setHelpOpen(false)}><section className="help-dialog" role="dialog" aria-modal="true" aria-labelledby="help-title" onMouseDown={(event) => event.stopPropagation()}><header><div><span className="eyebrow">SHORTCUTS</span><h2 id="help-title">A few keys, right when you need them.</h2></div><button className="icon-button" onClick={() => setHelpOpen(false)} aria-label="Close help"><X size={18}/></button></header><div className="help-grid"><div><h3>Draw</h3>{[["R / O / D","Rectangle, ellipse, diamond"],["A / L","Arrow, line"],["P","Pencil"],["T / N","Text, note"],["E","Use the eraser"]].map(([keys,label]) => <p key={label}><kbd>{keys}</kbd><span>{label}</span></p>)}</div><div><h3>Navigate</h3>{[["V","Select"],["H","Hand tool"],["Space","Hold to pan"],["0","Fit content"],["?","Open this guide"]].map(([keys,label]) => <p key={label}><kbd>{keys}</kbd><span>{label}</span></p>)}</div><div><h3>Edit</h3>{[["⌘ / Ctrl Z","Undo"],["⌘ / Ctrl ⇧ Z","Redo"],["⌘ / Ctrl A","Select all"],["⌘ / Ctrl D","Duplicate"],["Arrow keys","Nudge selected"],["Esc","Cancel or select"]].map(([keys,label]) => <p key={label}><kbd>{keys}</kbd><span>{label}</span></p>)}</div></div><footer><RotateCcw size={15}/><span>Toolbar keycaps are shortcuts. Hold Space to pan; text fields keep their own typing shortcuts.</span></footer></section></div>}
     </main>
   );
 }
