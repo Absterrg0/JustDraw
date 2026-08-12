@@ -147,12 +147,33 @@ export function elementBounds(element: SceneElement) {
 
 export function pointInElement(point: Point, element: SceneElement, padding = 8) {
   const box = elementBounds(element);
-  return (
-    point.x >= box.x - padding &&
-    point.x <= box.x + box.width + padding &&
-    point.y >= box.y - padding &&
-    point.y <= box.y + box.height + padding
-  );
+  const inBox = point.x >= box.x - padding && point.x <= box.x + box.width + padding && point.y >= box.y - padding && point.y <= box.y + box.height + padding;
+  if (!inBox) return false;
+  if (element.kind === "ellipse") {
+    const rx = box.width / 2 + padding;
+    const ry = box.height / 2 + padding;
+    return rx > 0 && ry > 0 && ((point.x - box.x - box.width / 2) / rx) ** 2 + ((point.y - box.y - box.height / 2) / ry) ** 2 <= 1;
+  }
+  if (element.kind === "diamond") {
+    const rx = box.width / 2 + padding;
+    const ry = box.height / 2 + padding;
+    return rx > 0 && ry > 0 && Math.abs(point.x - box.x - box.width / 2) / rx + Math.abs(point.y - box.y - box.height / 2) / ry <= 1;
+  }
+  const distanceToSegment = (start: Point, end: Point) => {
+    const dx = end.x - start.x;
+    const dy = end.y - start.y;
+    const lengthSquared = dx * dx + dy * dy;
+    const t = lengthSquared ? Math.max(0, Math.min(1, ((point.x - start.x) * dx + (point.y - start.y) * dy) / lengthSquared)) : 0;
+    return Math.hypot(point.x - (start.x + t * dx), point.y - (start.y + t * dy));
+  };
+  if (element.kind === "line" || element.kind === "arrow") {
+    return distanceToSegment({ x: element.x, y: element.y }, { x: element.x + element.width, y: element.y + element.height }) <= padding + element.style.strokeWidth;
+  }
+  if (element.kind === "freehand") {
+    const points = element.points.map((item) => ({ x: element.x + item.x, y: element.y + item.y }));
+    return points.some((item, index) => index > 0 && distanceToSegment(points[index - 1], item) <= padding + element.style.strokeWidth);
+  }
+  return true;
 }
 
 export function screenToWorld(point: Point, viewport: Viewport): Point {

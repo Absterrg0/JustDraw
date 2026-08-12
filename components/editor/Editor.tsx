@@ -59,10 +59,11 @@ function cleanFileName(value: string) {
 
 function SelectionBox({ element, onHandleDown }: { element: SceneElement; onHandleDown: (event: React.PointerEvent<SVGCircleElement>, handle: "nw" | "ne" | "se" | "sw") => void }) {
   const box = elementBounds(element);
+  const canResize = !["line", "arrow", "freehand"].includes(element.kind);
   const handles = [
     ["nw", box.x, box.y], ["ne", box.x + box.width, box.y], ["se", box.x + box.width, box.y + box.height], ["sw", box.x, box.y + box.height],
   ] as const;
-  return <g className="editor-overlay selection-box"><rect x={box.x - 5} y={box.y - 5} width={box.width + 10} height={box.height + 10} fill="none" stroke="#4f6df5" strokeWidth="1.5" strokeDasharray="5 4" vectorEffect="non-scaling-stroke"/>{handles.map(([handle, x, y]) => <circle key={handle} cx={x} cy={y} r="5" fill="white" stroke="#4f6df5" strokeWidth="2" vectorEffect="non-scaling-stroke" onPointerDown={(event) => onHandleDown(event, handle)}/>)}</g>;
+  return <g className="editor-overlay selection-box"><rect x={box.x - 5} y={box.y - 5} width={box.width + 10} height={box.height + 10} fill="none" stroke="#4f6df5" strokeWidth="1.5" strokeDasharray="5 4" vectorEffect="non-scaling-stroke"/>{canResize && handles.map(([handle, x, y]) => <circle key={handle} cx={x} cy={y} r="5" fill="white" stroke="#4f6df5" strokeWidth="2" vectorEffect="non-scaling-stroke" onPointerDown={(event) => onHandleDown(event, handle)}/>)}</g>;
 }
 
 export default function Editor() {
@@ -82,6 +83,7 @@ export default function Editor() {
   const [saved, setSaved] = useState(true);
   const [ready, setReady] = useState(false);
   const [spacePressed, setSpacePressed] = useState(false);
+  const [boardSize, setBoardSize] = useState({ width: 900, height: 600 });
   const interactionRef = useRef<Interaction | null>(null);
   const boardRef = useRef<HTMLDivElement>(null);
   const svgRef = useRef<SVGSVGElement>(null);
@@ -94,6 +96,33 @@ export default function Editor() {
     setHistory((current) => commitHistory(current, next));
     setTransient(null);
     setSaved(false);
+  }, []);
+
+  const undo = useCallback(() => {
+    if (!history.past.length) return;
+    setSaved(false);
+    setHistory(undoHistory);
+  }, [history.past.length]);
+
+  const redo = useCallback(() => {
+    if (!history.future.length) return;
+    setSaved(false);
+    setHistory(redoHistory);
+  }, [history.future.length]);
+
+  const updateViewport = useCallback((next: React.SetStateAction<Viewport>) => {
+    setSaved(false);
+    setViewport(next);
+  }, []);
+
+  useEffect(() => {
+    const board = boardRef.current;
+    if (!board) return;
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry) setBoardSize({ width: entry.contentRect.width, height: entry.contentRect.height });
+    });
+    observer.observe(board);
+    return () => observer.disconnect();
   }, []);
 
   useEffect(() => {
@@ -184,7 +213,7 @@ export default function Editor() {
     if (!interaction) return;
     if (interaction.mode === "pan") {
       const screen = clientPoint(event);
-      setViewport({ ...interaction.viewport, x: interaction.viewport.x + screen.x - interaction.startScreen.x, y: interaction.viewport.y + screen.y - interaction.startScreen.y });
+      updateViewport({ ...interaction.viewport, x: interaction.viewport.x + screen.x - interaction.startScreen.x, y: interaction.viewport.y + screen.y - interaction.startScreen.y });
       return;
     }
     const world = eventWorld(event);
@@ -217,7 +246,7 @@ export default function Editor() {
     }[interaction.handle];
     const next = createElement(original.kind, opposite, world, original.style, { square: event.shiftKey, label: original.label, iconKey: original.kind === "icon" ? original.iconKey : undefined });
     setTransient(interaction.original.map((element) => element.id === original.id ? { ...next, id: original.id, seed: original.seed } as SceneElement : element));
-  }, [clientPoint, eventWorld, viewport.zoom]);
+  }, [clientPoint, eventWorld, updateViewport, viewport.zoom]);
 
   const handlePointerUp = useCallback(() => {
     const interaction = interactionRef.current;
@@ -261,8 +290,7 @@ export default function Editor() {
   }, [commit, history.present, selectedId]);
 
   const insertLibrary = useCallback((item: LibraryItem) => {
-    const rect = boardRef.current?.getBoundingClientRect();
-    const center = screenToWorld({ x: (rect?.width ?? 900) / 2, y: (rect?.height ?? 600) / 2 }, viewport);
+    const center = screenToWorld({ x: boardSize.width / 2, y: boardSize.height / 2 }, viewport);
     const kind = item.key === "decision" ? "diamond" : item.key === "process" ? "rectangle" : "icon";
     const element = createElement(kind, { x: center.x - 80, y: center.y - 55 }, { x: center.x + 80, y: center.y + 55 }, { ...DEFAULT_STYLE, fill: item.fill, roughness: .7 }, { label: item.label, iconKey: item.key });
     commit([...history.present, element]);
@@ -270,15 +298,15 @@ export default function Editor() {
     setLibraryOpen(false);
     setInspectorOpen(true);
     setTool("select");
-  }, [commit, history.present, viewport]);
+  }, [boardSize, commit, history.present, viewport]);
 
   const addTemplate = useCallback((template: "system" | "product") => {
-    const rect = boardRef.current?.getBoundingClientRect();
-    const center = screenToWorld({ x: (rect?.width ?? 900) / 2, y: (rect?.height ?? 600) / 2 }, viewport);
+    const center = screenToWorld({ x: boardSize.width / 2, y: boardSize.height / 2 }, viewport);
     const next = template === "system" ? systemFlowTemplate({ x: center.x - 335, y: center.y - 50 }) : productMapTemplate({ x: center.x - 330, y: center.y - 200 });
     commit([...history.present, ...next]);
     setSelectedId(next[0]?.id ?? null);
-  }, [commit, history.present, viewport]);
+    window.requestAnimationFrame(() => updateViewport(fitViewport(next, boardSize)));
+  }, [boardSize, commit, history.present, updateViewport, viewport]);
 
   const updateSelectedStyle = useCallback((style: Partial<ElementStyle>) => {
     if (!selectedId) return;
@@ -301,13 +329,11 @@ export default function Editor() {
   }, [commit, deleteSelected, duplicateSelected, history.present, selectedId]);
 
   const fit = useCallback(() => {
-    const rect = boardRef.current?.getBoundingClientRect();
-    setViewport(fitViewport(history.present, { width: rect?.width ?? 900, height: rect?.height ?? 600 }));
-  }, [history.present]);
+    updateViewport(fitViewport(history.present, boardSize));
+  }, [boardSize, history.present, updateViewport]);
   const setZoom = useCallback((zoom: number) => {
-    const rect = boardRef.current?.getBoundingClientRect();
-    setViewport((current) => zoomAt(current, { x: (rect?.width ?? 900) / 2, y: (rect?.height ?? 600) / 2 }, zoom));
-  }, []);
+    updateViewport((current) => zoomAt(current, { x: boardSize.width / 2, y: boardSize.height / 2 }, zoom));
+  }, [boardSize, updateViewport]);
 
   const exportJson = useCallback(() => {
     const doc: SceneDocument = { version: 2, title, elements: history.present, viewport, updatedAt: new Date().toISOString() };
@@ -375,8 +401,8 @@ export default function Editor() {
       if (isFormTarget(event.target)) return;
       const mod = event.metaKey || event.ctrlKey;
       if (event.code === "Space") { event.preventDefault(); setSpacePressed(true); return; }
-      if (mod && event.key.toLowerCase() === "z") { event.preventDefault(); setHistory((current) => event.shiftKey ? redoHistory(current) : undoHistory(current)); return; }
-      if (mod && event.key.toLowerCase() === "y") { event.preventDefault(); setHistory(redoHistory); return; }
+      if (mod && event.key.toLowerCase() === "z") { event.preventDefault(); if (event.shiftKey) redo(); else undo(); return; }
+      if (mod && event.key.toLowerCase() === "y") { event.preventDefault(); redo(); return; }
       if (mod && event.key.toLowerCase() === "c") { const item = history.present.find((element) => element.id === selectedId); if (item) clipboardRef.current = cloneElements([item], 0, 0); return; }
       if (mod && event.key.toLowerCase() === "v") { event.preventDefault(); if (clipboardRef.current.length) { const clones = cloneElements(clipboardRef.current); commit([...history.present, ...clones]); setSelectedId(clones.at(-1)?.id ?? null); } return; }
       if (mod && event.key.toLowerCase() === "d") { event.preventDefault(); duplicateSelected(); return; }
@@ -394,7 +420,7 @@ export default function Editor() {
     window.addEventListener("keydown", onKeyDown);
     window.addEventListener("keyup", onKeyUp);
     return () => { window.removeEventListener("keydown", onKeyDown); window.removeEventListener("keyup", onKeyUp); };
-  }, [commit, deleteSelected, duplicateSelected, fit, history.present, selectedId, setZoom, viewport.zoom]);
+  }, [commit, deleteSelected, duplicateSelected, fit, history.present, redo, selectedId, setZoom, undo, viewport.zoom]);
 
   const textPosition = useMemo(() => {
     const element = elements.find((item) => item.id === textEditor?.id);
@@ -407,7 +433,7 @@ export default function Editor() {
       <header className="topbar">
         <div className="brand-lockup"><div className="brand-mark"><Pencil size={17}/></div><span>justdraw</span></div>
         <div className="title-cluster"><input value={title} onChange={(event) => { setTitle(event.target.value); setSaved(false); }} aria-label="Document title"/><span className={`save-status${saved ? " is-saved" : ""}`} aria-live="polite"><span/>{saved ? "Saved locally" : "Saving…"}</span></div>
-        <div className="top-actions"><div className="undo-group"><button className="icon-button" disabled={!history.past.length} onClick={() => setHistory(undoHistory)} aria-label="Undo" title="Undo (⌘Z)"><Undo2 size={17}/></button><button className="icon-button" disabled={!history.future.length} onClick={() => setHistory(redoHistory)} aria-label="Redo" title="Redo (⇧⌘Z)"><Redo2 size={17}/></button></div><div className="menu-wrap"><button className="export-button" onClick={() => setExportOpen((open) => !open)}><Download size={15}/><span>Export</span></button>{exportOpen && <div className="popover export-popover"><button onClick={exportPng}><ImageDown size={16}/><span><b>PNG image</b><small>High-resolution · 2×</small></span></button><button onClick={exportSvg}><ArrowDownToLine size={16}/><span><b>SVG vector</b><small>Editable and scalable</small></span></button><button onClick={exportJson}><FileJson size={16}/><span><b>JustDraw file</b><small>Keep editing later</small></span></button></div>}</div><div className="menu-wrap"><button className="icon-button" onClick={() => setMenuOpen((open) => !open)} aria-label="Board menu"><Menu size={18}/></button>{menuOpen && <div className="popover board-menu"><button onClick={() => importRef.current?.click()}><Upload size={16}/>Import document</button><button onClick={() => { if (history.present.length && window.confirm("Clear every element? You can undo this action.")) { commit([]); setSelectedId(null); } setMenuOpen(false); }}><Trash2 size={16}/>Clear board</button><hr/><button onClick={() => { setHelpOpen(true); setMenuOpen(false); }}><HelpCircle size={16}/>Shortcuts & help</button></div>}</div></div>
+        <div className="top-actions"><div className="undo-group"><button className="icon-button" disabled={!history.past.length} onClick={undo} aria-label="Undo" title="Undo (⌘Z)"><Undo2 size={17}/></button><button className="icon-button" disabled={!history.future.length} onClick={redo} aria-label="Redo" title="Redo (⇧⌘Z)"><Redo2 size={17}/></button></div><div className="menu-wrap"><button className="export-button" onClick={() => setExportOpen((open) => !open)}><Download size={15}/><span>Export</span></button>{exportOpen && <div className="popover export-popover"><button onClick={exportPng}><ImageDown size={16}/><span><b>PNG image</b><small>High-resolution · 2×</small></span></button><button onClick={exportSvg}><ArrowDownToLine size={16}/><span><b>SVG vector</b><small>Editable and scalable</small></span></button><button onClick={exportJson}><FileJson size={16}/><span><b>JustDraw file</b><small>Keep editing later</small></span></button></div>}</div><div className="menu-wrap"><button className="icon-button" onClick={() => setMenuOpen((open) => !open)} aria-label="Board menu"><Menu size={18}/></button>{menuOpen && <div className="popover board-menu"><button onClick={() => importRef.current?.click()}><Upload size={16}/>Import document</button><button onClick={() => { if (history.present.length && window.confirm("Clear every element? You can undo this action.")) { commit([]); setSelectedId(null); } setMenuOpen(false); }}><Trash2 size={16}/>Clear board</button><hr/><button onClick={() => { setHelpOpen(true); setMenuOpen(false); }}><HelpCircle size={16}/>Shortcuts & help</button></div>}</div></div>
       </header>
 
       <div className="workspace">
@@ -420,7 +446,7 @@ export default function Editor() {
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
           onPointerCancel={handlePointerUp}
-          onWheel={(event) => { event.preventDefault(); const screen = clientPoint(event); if (event.ctrlKey || event.metaKey) setViewport((current) => zoomAt(current, screen, current.zoom * Math.exp(-event.deltaY * .004))); else setViewport((current) => ({ ...current, x: current.x - event.deltaX, y: current.y - event.deltaY })); }}
+          onWheel={(event) => { event.preventDefault(); const screen = clientPoint(event); if (event.shiftKey) updateViewport((current) => ({ ...current, x: current.x - event.deltaY - event.deltaX })); else updateViewport((current) => zoomAt(current, screen, current.zoom * Math.exp(-event.deltaY * (event.ctrlKey || event.metaKey ? .004 : .0015)))); }}
           style={{ backgroundPosition: `${viewport.x}px ${viewport.y}px`, backgroundSize: `${24 * viewport.zoom}px ${24 * viewport.zoom}px` }}
         >
           <svg ref={svgRef} className="scene" width="100%" height="100%" data-export role="img" aria-label={`${title} drawing canvas`}>

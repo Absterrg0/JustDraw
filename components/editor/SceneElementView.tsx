@@ -37,6 +37,12 @@ function IconGlyph({ iconKey, x, y, size, color }: { iconKey?: string; x: number
       return <g {...common}><path d={`M ${x+s*.25} ${y+s*.1}h${s*.33}l${s*.17} ${s*.17}v${s*.63}h-${s*.5}Z`}/><path d={`M ${x+s*.58} ${y+s*.1}v${s*.18}h${s*.17}M${x+s*.35} ${y+s*.5}h${s*.3}M${x+s*.35} ${y+s*.65}h${s*.24}`}/></g>;
     case "image":
       return <g {...common}><rect x={x+s*.12} y={y+s*.16} width={s*.76} height={s*.68} rx={s*.06}/><circle cx={x+s*.35} cy={y+s*.38} r={s*.08}/><path d={`M ${x+s*.2} ${y+s*.76}l${s*.22}-${s*.23} ${s*.14} ${s*.13} ${s*.12}-${s*.12} ${s*.13} ${s*.22}`}/></g>;
+    case "data":
+      return <path {...common} d={`M ${x+s*.26} ${y+s*.18}h${s*.62}l-${s*.14} ${s*.64}h-${s*.62}Z`}/>;
+    case "dashboard":
+      return <g {...common}><rect x={x+s*.1} y={y+s*.14} width={s*.8} height={s*.72} rx={s*.05}/><path d={`M ${x+s*.1} ${y+s*.34}h${s*.8}M${x+s*.38} ${y+s*.34}v${s*.52}M${x+s*.49} ${y+s*.48}h${s*.28}M${x+s*.49} ${y+s*.61}h${s*.2}`}/></g>;
+    case "bot":
+      return <g {...common}><rect x={x+s*.16} y={y+s*.28} width={s*.68} height={s*.54} rx={s*.12}/><path d={`M ${x+s*.5} ${y+s*.28}v-${s*.12}M${x+s*.34} ${y+s*.59}h.01M${x+s*.66} ${y+s*.59}h.01`}/><circle cx={x+s*.5} cy={y+s*.13} r={s*.035}/></g>;
     default:
       return <g {...common}><rect x={x+s*.15} y={y+s*.15} width={s*.7} height={s*.7} rx={s*.12}/><path d={`M ${x+s*.32} ${y+s*.5}h${s*.36}M${x+s*.5} ${y+s*.32}v${s*.36}`}/></g>;
   }
