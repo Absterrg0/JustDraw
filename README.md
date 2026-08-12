@@ -1,36 +1,76 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# JustDraw
 
-## Getting Started
+JustDraw is a local-first technical sketchbook for drawing ideas, system architecture, and product flows. It combines a tactile, hand-drawn canvas with practical architecture and interface presets—all in a fast browser-based editor with no account required.
 
-First, run the development server:
+## Run locally
+
+Requirements: Node.js 20.9+ and pnpm 10.
 
 ```bash
-npm run dev
-# or
-yarn dev
-# or
+pnpm install
 pnpm dev
-# or
-bun dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+The development server runs at [http://localhost:5173](http://localhost:5173). Production mode uses the same port:
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+```bash
+pnpm build
+pnpm start
+```
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+## Features
 
-## Learn More
+- Serializable, React-driven SVG scene with crisp rendering at every zoom level
+- Rectangle, ellipse, diamond, line, arrow, freehand, text, and sticky-note tools
+- Deterministic hand-drawn outlines with adjustable roughness
+- Select, move, resize, duplicate, delete, and reorder elements
+- Editable labels through a native textarea overlay with clipboard and IME support
+- Searchable preset library for people, flowcharts, architecture, and product/UI diagrams
+- Insertable system-flow and product-map templates
+- Pointer-centered trackpad zoom, pan, reset, and fit-to-content controls
+- Undo/redo, copy/paste, keyboard shortcuts, and touch/pen pointer support
+- JSON import/export, editable SVG export, and high-resolution PNG export
+- Responsive inspector and library drawers for tablets and phones
 
-To learn more about Next.js, take a look at the following resources:
+## Shortcuts
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+| Action | Shortcut |
+| --- | --- |
+| Select | `V` or `1` |
+| Hand / pan | `H` or hold `Space` and drag |
+| Rectangle / ellipse / diamond | `R` / `O` / `D` |
+| Arrow / line | `A` / `L` |
+| Pencil / text / note | `P` / `T` / `N` |
+| Delete selected | `Delete` or `Backspace` |
+| Undo / redo | `Ctrl/Cmd+Z` / `Shift+Ctrl/Cmd+Z` |
+| Copy / paste / duplicate | `Ctrl/Cmd+C` / `Ctrl/Cmd+V` / `Ctrl/Cmd+D` |
+| Zoom | `+` / `-` |
+| Fit content | `0` |
+| Help | `?` |
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+Hold `Shift` while drawing to constrain box proportions or snap lines and arrows to 45-degree angles. Double-click text, notes, icons, or labeled shapes to edit their text.
 
-## Deploy on Vercel
+## Persistence and files
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+Documents save automatically after a short debounce to the versioned browser key `justdraw.document.v2`. Data stays on the device. On first load, JustDraw attempts a safe one-time migration from the old `localStorage.canvasData` format; malformed data falls back without breaking the editor.
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+- **JustDraw JSON** preserves the complete editable document, including viewport and styles.
+- **SVG** exports a scalable vector scene suitable for design tools and documentation.
+- **PNG** exports a 2× raster image on the warm paper background.
+
+Browser storage is not a backup. Export a JustDraw JSON file for important boards.
+
+## Quality checks
+
+```bash
+pnpm typecheck
+pnpm lint
+pnpm test
+pnpm build
+```
+
+Unit tests cover scene geometry, element creation, history behavior, persistence validation and migration, and pointer-centered viewport zoom.
+
+## Stack
+
+Next.js 16 App Router, React 19, TypeScript 6, Tailwind CSS 4, Lucide React, and Vitest 4. pnpm is the sole package manager.
