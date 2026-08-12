@@ -9,6 +9,7 @@ import {
 import { Inspector } from "./Inspector";
 import { LibraryPanel, type LibraryItem } from "./LibraryPanel";
 import { SceneElementView } from "./SceneElementView";
+import { BrandLockup } from "@/components/brand/JustDrawBrand";
 import { commitHistory, createHistory, redoHistory, undoHistory } from "@/core/editor/history";
 import {
   DEFAULT_STYLE, STORAGE_KEY, cloneElements, constrainLine, createElement, createFreehand, createText,
@@ -424,10 +425,10 @@ export default function Editor() {
   return (
     <main className={`editor-shell tool-${tool}${spacePressed ? " is-panning" : ""}${showDots ? " show-dots" : ""}`}>
       <div className="floating-island board-identity">
-        <div className="brand-mark"><Pencil size={16}/></div>
+        <BrandLockup compact />
         <button className="icon-button" onClick={() => setMenuOpen((open) => !open)} aria-label="Board menu" title="Board menu"><Menu size={17}/></button>
         <div className="title-cluster"><input value={title} onChange={(event) => { setTitle(event.target.value); setSaved(false); }} aria-label="Document title"/><span className={`save-status${saved ? " is-saved" : ""}`} aria-live="polite">{saved ? <Check size={11}/> : <span/>}{saved ? "Saved" : "Saving"}</span></div>
-        {menuOpen && <div className="popover board-menu"><div className="menu-brand">JustDraw <small>local sketchbook</small></div><button onClick={() => importRef.current?.click()}><Upload size={16}/>Import document</button><button onClick={() => { if (history.present.length && window.confirm("Clear every element? You can undo this action.")) { commit([]); setSelectedIds([]); } setMenuOpen(false); }}><Trash2 size={16}/>Clear board</button><hr/><button onClick={() => { setShowDots((value) => !value); setMenuOpen(false); }}><Grid2X2 size={16}/>{showDots ? "Hide dot grid" : "Show dot grid"}</button><button onClick={() => { setHelpOpen(true); setMenuOpen(false); }}><HelpCircle size={16}/>Shortcuts & help</button></div>}
+        {menuOpen && <div className="popover board-menu"><div className="menu-brand"><strong>JustDraw</strong><small>A calm canvas for clear ideas</small></div><button onClick={() => importRef.current?.click()}><Upload size={16}/>Import document</button><button onClick={() => { if (history.present.length && window.confirm("Clear every element? You can undo this action.")) { commit([]); setSelectedIds([]); } setMenuOpen(false); }}><Trash2 size={16}/>Clear board</button><hr/><button onClick={() => { setShowDots((value) => !value); setMenuOpen(false); }}><Grid2X2 size={16}/>{showDots ? "Hide dot grid" : "Show dot grid"}</button><button onClick={() => { setHelpOpen(true); setMenuOpen(false); }}><HelpCircle size={16}/>Shortcuts & help</button></div>}
       </div>
 
       <nav className="floating-island tool-island" aria-label="Drawing tools">
