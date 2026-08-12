@@ -17,7 +17,7 @@ function IconGlyph({ iconKey, x, y, size, color }: { iconKey?: string; x: number
     case "database":
       return <g {...common}><ellipse cx={x + s / 2} cy={y + s * .2} rx={s * .34} ry={s * .13}/><path d={`M ${x+s*.16} ${y+s*.2}v${s*.52}c0 ${s*.17} ${s*.68} ${s*.17} ${s*.68} 0v-${s*.52}`}/><path d={`M ${x+s*.16} ${y+s*.46}c0 ${s*.17} ${s*.68} ${s*.17} ${s*.68} 0`}/></g>;
     case "cloud":
-      return <path {...common} d={`M ${x+s*.22} ${y+s*.7}h${s*.55}a${s*.18} ${s*.18} 0 0 0 0-${s*.36} ${s*.27} ${s*.27} 0 0 0-${s*.5}-.09A${s*.22} ${s*.22} 0 0 0 ${x+s*.22} ${y+s*.7}Z`}/>;
+      return <path {...common} d={`M ${x + s * .2} ${y + s * .72} C ${x + s * .08} ${y + s * .72} ${x + s * .08} ${y + s * .5} ${x + s * .28} ${y + s * .5} C ${x + s * .27} ${y + s * .27} ${x + s * .56} ${y + s * .18} ${x + s * .68} ${y + s * .42} C ${x + s * .92} ${y + s * .4} ${x + s * .96} ${y + s * .72} ${x + s * .76} ${y + s * .72} Z`}/>;
     case "server":
       return <g {...common}><rect x={x+s*.17} y={y+s*.12} width={s*.66} height={s*.76} rx={s*.08}/><path d={`M ${x+s*.17} ${y+s*.37}h${s*.66}M${x+s*.17} ${y+s*.63}h${s*.66}`}/><circle cx={x+s*.28} cy={y+s*.25} r={s*.025} fill={color}/><circle cx={x+s*.28} cy={y+s*.5} r={s*.025} fill={color}/><circle cx={x+s*.28} cy={y+s*.76} r={s*.025} fill={color}/></g>;
     case "browser":
@@ -33,7 +33,7 @@ function IconGlyph({ iconKey, x, y, size, color }: { iconKey?: string; x: number
     case "api":
       return <g {...common}><path d={`M ${x+s*.22} ${y+s*.3}l-${s*.18} ${s*.2} ${s*.18} ${s*.2}M${x+s*.78} ${y+s*.3}l${s*.18} ${s*.2}-${s*.18} ${s*.2}M${x+s*.6} ${y+s*.2}l-${s*.2} ${s*.6}`}/></g>;
     case "sparkles":
-      return <g {...common}><path d={`M ${x+s*.5} ${y+s*.08}c0 ${s*.22}-${s*.14} ${s*.4}-${s*.34} ${s*.42} ${s*.2} ${s*.03} ${s*.34} ${s*.2} ${s*.34} ${s*.42} 0-${s*.22} ${s*.14}-${s*.39} ${s*.34}-${s*.42}-${s*.34}-${s*.04}-${s*.34}-${s*.42}Z`}/><path d={`M ${x+s*.76} ${y+s*.58}v${s*.28}M${x+s*.62} ${y+s*.72}h${s*.28}`}/></g>;
+      return <g {...common}><path d={`M ${x + s * .5} ${y + s * .08} L ${x + s * .62} ${y + s * .38} L ${x + s * .9} ${y + s * .5} L ${x + s * .62} ${y + s * .62} L ${x + s * .5} ${y + s * .92} L ${x + s * .38} ${y + s * .62} L ${x + s * .1} ${y + s * .5} L ${x + s * .38} ${y + s * .38} Z`}/><path d={`M ${x + s * .76} ${y + s * .58} V ${y + s * .86} M ${x + s * .62} ${y + s * .72} H ${x + s * .9}`}/></g>;
     case "document":
       return <g {...common}><path d={`M ${x+s*.25} ${y+s*.1}h${s*.33}l${s*.17} ${s*.17}v${s*.63}h-${s*.5}Z`}/><path d={`M ${x+s*.58} ${y+s*.1}v${s*.18}h${s*.17}M${x+s*.35} ${y+s*.5}h${s*.3}M${x+s*.35} ${y+s*.65}h${s*.24}`}/></g>;
     case "image":

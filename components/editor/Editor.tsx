@@ -353,6 +353,12 @@ export default function Editor() {
     if (!svgRef.current) return null; const clone = svgRef.current.cloneNode(true) as SVGSVGElement; clone.querySelectorAll(".editor-overlay").forEach((node) => node.remove());
     const boxes = history.present.map(elementBounds); const minX = Math.min(...boxes.map((b) => b.x), 0) - 40; const minY = Math.min(...boxes.map((b) => b.y), 0) - 40; const maxX = Math.max(...boxes.map((b) => b.x + b.width), 800) + 40; const maxY = Math.max(...boxes.map((b) => b.y + b.height), 600) + 40;
     clone.setAttribute("viewBox", `${minX} ${minY} ${maxX - minX} ${maxY - minY}`); clone.setAttribute("width", String(maxX - minX)); clone.setAttribute("height", String(maxY - minY)); clone.querySelector("[data-camera]")?.setAttribute("transform", ""); clone.setAttribute("xmlns", "http://www.w3.org/2000/svg");
+    clone.querySelectorAll("text").forEach((node) => {
+      const family = node.getAttribute("font-family") ?? "";
+      if (family.includes("--font-hand")) node.setAttribute("font-family", "'Patrick Hand', 'Segoe Print', 'Bradley Hand', cursive");
+      else if (family.includes("--font-geist-mono")) node.setAttribute("font-family", "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace");
+      else node.setAttribute("font-family", "Arial, Helvetica, sans-serif");
+    });
     return new XMLSerializer().serializeToString(clone);
   }, [history.present]);
   const exportSvg = useCallback(() => { const source = createExportSvg(); if (source) downloadBlob(`${cleanFileName(title)}.svg`, new Blob([source], { type: "image/svg+xml" })); setExportOpen(false); }, [createExportSvg, title]);

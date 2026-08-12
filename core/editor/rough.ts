@@ -100,7 +100,11 @@ export function freehandOutlinePath(points: Point[], strokeWidth: number, simula
   if (!outline.length) return "";
   if (outline.length === 1) {
     const [x, y] = outline[0];
-    return `M ${x - strokeWidth} ${y} a ${strokeWidth} ${strokeWidth} 0 1 0 ${strokeWidth * 2} 0 a ${strokeWidth} ${strokeWidth} 0 1 0 ${-strokeWidth * 2} 0`;
+    return `M ${x - strokeWidth} ${y} a ${strokeWidth} ${strokeWidth} 0 1 0 ${strokeWidth * 2} 0 a ${strokeWidth} ${strokeWidth} 0 1 0 ${-strokeWidth * 2} 0 Z`;
+  }
+  if (outline.length === 2) {
+    const [[x1, y1], [x2, y2]] = outline;
+    return `M ${x1.toFixed(2)} ${y1.toFixed(2)} L ${x2.toFixed(2)} ${y2.toFixed(2)} Z`;
   }
   const [firstX, firstY] = outline[0];
   let path = `M ${firstX.toFixed(2)} ${firstY.toFixed(2)} Q`;
