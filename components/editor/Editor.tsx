@@ -3,8 +3,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowDownToLine, Box, Check, Circle, Copy, Diamond, Download, Eraser, FileJson, Focus, Grid2X2,
-  Hand, HelpCircle, ImageDown, Library, Lock, Menu, Minus, MoreHorizontal, MousePointer2, Pencil,
-  Plus, Redo2, RotateCcw, SlidersHorizontal, Slash, StickyNote, Trash2, Type, Undo2, Unlock, Upload, Waypoints, X,
+  Hand, HelpCircle, ImageDown, Library, Menu, Minus, MoreHorizontal, MousePointer2, Pencil,
+  Plus, Redo2, RotateCcw, SlidersHorizontal, Slash, StickyNote, Trash2, Type, Undo2, Upload, Waypoints, X,
 } from "lucide-react";
 import { Inspector } from "./Inspector";
 import { LibraryPanel, type LibraryItem } from "./LibraryPanel";
@@ -16,7 +16,8 @@ import {
   pointInElement, screenToWorld, zoomAt,
 } from "@/core/editor/model";
 import { migrateLegacyDocument, parseDocument } from "@/core/editor/persistence";
-import { libraryPreset, productMapTemplate, systemFlowTemplate } from "@/core/editor/templates";
+import { libraryPreset } from "@/core/editor/templates";
+import { isHelpShortcut, toolForShortcut } from "@/core/editor/shortcuts";
 import type { ElementStyle, Point, SceneDocument, SceneElement, Tool, Viewport } from "@/core/editor/types";
 
 const TOOLS: { id: Tool; label: string; shortcut: string; group: "navigate" | "draw" | "insert"; icon: React.ComponentType<{ size?: number; strokeWidth?: number }> }[] = [
@@ -105,9 +106,13 @@ export default function Editor() {
   const [showDots, setShowDots] = useState(false);
   const [saved, setSaved] = useState(true);
   const [ready, setReady] = useState(false);
+  const [hasInteracted, setHasInteracted] = useState(false);
   const [spacePressed, setSpacePressed] = useState(false);
   const [boardSize, setBoardSize] = useState({ width: 900, height: 600 });
   const interactionRef = useRef<Interaction | null>(null);
+  // React state updates from a toolbar click are intentionally asynchronous. Keeping the
+  // active tool in a ref makes a fast follow-up canvas tap use the tool the person chose.
+  const toolRef = useRef<Tool>("select");
   const boardRef = useRef<HTMLDivElement>(null);
   const svgRef = useRef<SVGSVGElement>(null);
   const importRef = useRef<HTMLInputElement>(null);
@@ -186,10 +191,17 @@ export default function Editor() {
   const eventWorld = useCallback((event: { clientX: number; clientY: number }) => screenToWorld(clientPoint(event), viewport), [clientPoint, viewport]);
 
   const chooseTool = useCallback((next: Tool) => {
+    setHasInteracted(true);
+    toolRef.current = next;
     if (next === "library") { setLibraryOpen((open) => !open); setTool("library"); }
     else { setTool(next); setLibraryOpen(false); }
     setMenuOpen(false);
     setMobileToolsOpen(false);
+  }, []);
+
+  const toggleToolLock = useCallback(() => {
+    setHasInteracted(true);
+    setToolLocked((value) => !value);
   }, []);
 
   const beginText = useCallback((position: Point, kind: "text" | "note" = "text") => {
@@ -197,7 +209,7 @@ export default function Editor() {
     commit([...history.present, element]);
     setSelectedIds([element.id]);
     setTextEditor({ id: element.id, value: "", isNew: true });
-    if (!toolLocked) setTool("select");
+    if (!toolLocked) { toolRef.current = "select"; setTool("select"); }
     setInspectorOpen(true);
   }, [commit, currentStyle, history.present, toolLocked]);
 
@@ -212,23 +224,26 @@ export default function Editor() {
   const handleBoardPointerDown = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
     if (event.button !== 0 && event.button !== 1) return;
     if ((event.target as Element).closest("button, input, textarea, select, .selection-box")) return;
+    setHasInteracted(true);
     const screen = clientPoint(event); const world = screenToWorld(screen, viewport);
     event.currentTarget.setPointerCapture(event.pointerId);
-    if (tool === "hand" || spacePressed || event.button === 1) { interactionRef.current = { mode: "pan", startScreen: screen, viewport }; return; }
-    if (tool === "eraser") { beginErase(event.pointerId, world); return; }
-    if (tool === "select") {
+    const activeTool = toolRef.current;
+    if (activeTool === "hand" || spacePressed || event.button === 1) { interactionRef.current = { mode: "pan", startScreen: screen, viewport }; return; }
+    if (activeTool === "eraser") { beginErase(event.pointerId, world); return; }
+    if (activeTool === "select") {
       interactionRef.current = { mode: "marquee", start: world, current: world, append: event.shiftKey };
       setMarquee({ start: world, current: world });
       if (!event.shiftKey) setSelectedIds([]);
       setInspectorOpen(false);
       return;
     }
-    if (tool === "library") { setLibraryOpen(true); return; }
-    if (tool === "text" || tool === "note") { beginText(world, tool); return; }
-    interactionRef.current = { mode: "draw", start: world, kind: tool, points: tool === "freehand" ? [{ ...world, pressure: event.pointerType === "pen" ? event.pressure : undefined }] : undefined, seed: Math.floor(Math.random() * 100_000), style: { ...currentStyle }, pointerType: event.pointerType };
-  }, [beginErase, beginText, clientPoint, currentStyle, spacePressed, tool, viewport]);
+    if (activeTool === "library") { setLibraryOpen(true); return; }
+    if (activeTool === "text" || activeTool === "note") { beginText(world, activeTool); return; }
+    interactionRef.current = { mode: "draw", start: world, kind: activeTool, points: activeTool === "freehand" ? [{ ...world, pressure: event.pointerType === "pen" ? event.pressure : undefined }] : undefined, seed: Math.floor(Math.random() * 100_000), style: { ...currentStyle }, pointerType: event.pointerType };
+  }, [beginErase, beginText, clientPoint, currentStyle, spacePressed, viewport]);
 
   const handleElementPointerDown = useCallback((event: React.PointerEvent<SVGGElement>, element: SceneElement) => {
+    setHasInteracted(true);
     if (spacePressed) { event.stopPropagation(); boardRef.current?.setPointerCapture(event.pointerId); interactionRef.current = { mode: "pan", startScreen: clientPoint(event), viewport }; return; }
     if (tool === "eraser") { event.stopPropagation(); beginErase(event.pointerId, eventWorld(event), element); return; }
     if (tool !== "select") return;
@@ -306,7 +321,7 @@ export default function Editor() {
       let finished = draft;
       if (interaction.kind === "freehand" && !finished && interaction.points?.length) { finished = createFreehand([...interaction.points, { ...interaction.points[0], x: interaction.points[0].x + 0.01 }], interaction.style); finished.seed = interaction.seed; }
       if (finished && (Math.abs(finished.width) > 2 || Math.abs(finished.height) > 2 || finished.kind === "freehand")) { commit([...history.present, finished]); setSelectedIds([finished.id]); setInspectorOpen(true); }
-      setDraft(null); if (interaction.kind !== "freehand" && !toolLocked) setTool("select");
+      setDraft(null); if (interaction.kind !== "freehand" && !toolLocked) { toolRef.current = "select"; setTool("select"); }
     } else if (["move", "resize", "endpoint"].includes(interaction.mode) && transient) commit(transient);
     else if (interaction.mode === "erase" && interaction.ids.size) { commit(interaction.original.filter((element) => !interaction.ids.has(element.id))); setSelectedIds((ids) => ids.filter((id) => !interaction.ids.has(id))); }
     setMarquee(null); setEraseIds([]); interactionRef.current = null;
@@ -327,14 +342,8 @@ export default function Editor() {
   const insertLibrary = useCallback((item: LibraryItem) => {
     const center = screenToWorld({ x: boardSize.width / 2, y: boardSize.height / 2 }, viewport);
     const next = libraryPreset(item.key, center, item.fill);
-    commit([...history.present, ...next]); setSelectedIds(next.map((element) => element.id)); setLibraryOpen(false); setInspectorOpen(true); setTool("select");
+    commit([...history.present, ...next]); setSelectedIds(next.map((element) => element.id)); setLibraryOpen(false); setInspectorOpen(true); toolRef.current = "select"; setTool("select");
   }, [boardSize, commit, history.present, viewport]);
-  const addTemplate = useCallback((template: "system" | "product") => {
-    const center = screenToWorld({ x: boardSize.width / 2, y: boardSize.height / 2 }, viewport);
-    const next = template === "system" ? systemFlowTemplate({ x: center.x - 335, y: center.y - 50 }) : productMapTemplate({ x: center.x - 330, y: center.y - 200 });
-    commit([...history.present, ...next]); setSelectedIds(next.map((element) => element.id)); window.requestAnimationFrame(() => updateViewport(fitViewport(next, boardSize)));
-  }, [boardSize, commit, history.present, updateViewport, viewport]);
-
   const updateStyle = useCallback((patch: Partial<ElementStyle>) => {
     if (selectedIds.length) commit(history.present.map((element) => selectedIds.includes(element.id) ? patchElement(element, { style: { ...element.style, ...patch } } as Partial<SceneElement>) : element));
     else setCurrentStyle((style) => ({ ...style, ...patch }));
@@ -367,7 +376,8 @@ export default function Editor() {
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (isFormTarget(event.target)) return; const mod = event.metaKey || event.ctrlKey;
+      if (event.isComposing || isFormTarget(event.target)) return; const mod = event.metaKey || event.ctrlKey;
+      setHasInteracted(true);
       if (event.code === "Space") { event.preventDefault(); setSpacePressed(true); return; }
       if (event.key === "Escape") { setDraft(null); setMarquee(null); setEraseIds([]); interactionRef.current = null; if (textEditor?.isNew) { commit(history.present.filter((element) => element.id !== textEditor.id)); setTextEditor(null); } else if (textEditor) setTextEditor(null); else if (libraryOpen || inspectorOpen || menuOpen || mobileToolsOpen || exportOpen || helpOpen) { setLibraryOpen(false); setInspectorOpen(false); setMenuOpen(false); setMobileToolsOpen(false); setExportOpen(false); setHelpOpen(false); } else setSelectedIds([]); return; }
       if (mod && event.key.toLowerCase() === "z") { event.preventDefault(); if (event.shiftKey) redo(); else undo(); return; }
@@ -379,9 +389,7 @@ export default function Editor() {
       if (event.key === "Delete" || event.key === "Backspace") { event.preventDefault(); deleteSelected(); return; }
       if (event.key.startsWith("Arrow") && selectedIds.length) { event.preventDefault(); const amount = event.shiftKey ? 10 : 1; const dx = event.key === "ArrowLeft" ? -amount : event.key === "ArrowRight" ? amount : 0; const dy = event.key === "ArrowUp" ? -amount : event.key === "ArrowDown" ? amount : 0; commit(history.present.map((element) => selectedIds.includes(element.id) ? patchElement(element, { x: element.x + dx, y: element.y + dy } as Partial<SceneElement>) : element)); return; }
       if (event.key === "+" || event.key === "=") { setZoom(viewport.zoom + .1); return; } if (event.key === "-") { setZoom(viewport.zoom - .1); return; } if (event.key === "0") { fit(); return; }
-      if (event.key.toLowerCase() === "q") { setToolLocked((value) => !value); return; }
-      const map: Record<string, Tool> = { v: "select", "1": "select", h: "hand", r: "rectangle", o: "ellipse", d: "diamond", a: "arrow", l: "line", p: "freehand", t: "text", n: "note", e: "eraser" };
-      const next = map[event.key.toLowerCase()]; if (next) chooseTool(next); if (event.key === "?") setHelpOpen(true);
+      const next = toolForShortcut(event.key); if (next) { event.preventDefault(); chooseTool(next); return; } if (isHelpShortcut(event.key, event.shiftKey)) { event.preventDefault(); setHelpOpen(true); }
     };
     const onKeyUp = (event: KeyboardEvent) => { if (event.code === "Space") setSpacePressed(false); };
     window.addEventListener("keydown", onKeyDown); window.addEventListener("keyup", onKeyUp); return () => { window.removeEventListener("keydown", onKeyDown); window.removeEventListener("keyup", onKeyUp); };
@@ -400,8 +408,7 @@ export default function Editor() {
       </div>
 
       <nav className="floating-island tool-island" aria-label="Drawing tools">
-        {TOOLS.map(({ id, label, shortcut, group, icon: Icon }, index) => <div key={id} className={`tool-slot group-${group}${index > 0 && TOOLS[index - 1].group !== group ? " group-start" : ""}`} data-tool={id}><button className={tool === id || (id === "library" && libraryOpen) ? "is-active" : ""} onClick={() => chooseTool(id)} aria-label={`${label}${shortcut ? ` (${shortcut})` : ""}`} title={`${label}${shortcut ? ` · ${shortcut}` : ""}`}><Icon size={18} strokeWidth={1.85}/><span className="tool-label">{MOBILE_TOOL_LABELS[id] ?? label}</span>{shortcut && <kbd>{shortcut}</kbd>}</button></div>)}
-        <div className="tool-slot tool-lock"><button className={toolLocked ? "is-active" : ""} onClick={() => setToolLocked((value) => !value)} aria-label={toolLocked ? "Unlock active tool (Q)" : "Lock active tool (Q)"} title={toolLocked ? "Keep tool active · Q" : "Lock tool · Q"}>{toolLocked ? <Lock size={16}/> : <Unlock size={16}/>}<kbd>Q</kbd></button></div>
+        {TOOLS.map(({ id, label, shortcut, group, icon: Icon }, index) => <div key={id} className={`tool-slot group-${group}${index > 0 && TOOLS[index - 1].group !== group ? " group-start" : ""}`} data-tool={id}><button className={tool === id || (id === "library" && libraryOpen) ? "is-active" : ""} onClick={() => chooseTool(id)} aria-label={`${label}${shortcut ? ` (${shortcut})` : ""}`} title={shortcut ? `${label} — press ${shortcut}` : `${label} — starter shapes and scenes`}><Icon size={18} strokeWidth={1.85}/><span className="tool-label">{MOBILE_TOOL_LABELS[id] ?? label}</span></button></div>)}
         <div className="tool-slot mobile-more"><button className={mobileToolsOpen ? "is-active" : ""} onClick={() => setMobileToolsOpen((open) => !open)} aria-label="More tools" aria-expanded={mobileToolsOpen}><MoreHorizontal size={20}/><span className="tool-label">More</span></button></div>
       </nav>
 
@@ -412,7 +419,7 @@ export default function Editor() {
       <div className="floating-island top-actions"><div className="undo-group"><button className="icon-button" disabled={!history.past.length} onClick={undo} aria-label="Undo" title="Undo (⌘Z)"><Undo2 size={17}/></button><button className="icon-button" disabled={!history.future.length} onClick={redo} aria-label="Redo" title="Redo (⇧⌘Z)"><Redo2 size={17}/></button></div><div className="menu-wrap"><button className="export-button" onClick={() => setExportOpen((open) => !open)}><Download size={15}/><span>Export</span></button>{exportOpen && <div className="popover export-popover"><button onClick={exportPng}><ImageDown size={16}/><span><b>PNG image</b><small>High-resolution · 2×</small></span></button><button onClick={exportSvg}><ArrowDownToLine size={16}/><span><b>SVG vector</b><small>Editable and scalable</small></span></button><button onClick={exportJson}><FileJson size={16}/><span><b>JustDraw file</b><small>Keep editing later</small></span></button></div>}</div></div>
 
       <div className="workspace">
-        <LibraryPanel open={libraryOpen} onClose={() => { setLibraryOpen(false); setTool("select"); }} onInsert={insertLibrary}/>
+        <LibraryPanel open={libraryOpen} onClose={() => { setLibraryOpen(false); toolRef.current = "select"; setTool("select"); }} onInsert={insertLibrary}/>
         <div ref={boardRef} className="board" onPointerDown={handleBoardPointerDown} onPointerMove={handlePointerMove} onPointerUp={handlePointerUp} onPointerCancel={handlePointerUp} onWheel={(event) => { event.preventDefault(); const screen = clientPoint(event); if (event.shiftKey) updateViewport((current) => ({ ...current, x: current.x - event.deltaY - event.deltaX })); else updateViewport((current) => zoomAt(current, screen, current.zoom * Math.exp(-event.deltaY * (event.ctrlKey || event.metaKey ? .004 : .0015)))); }} style={{ backgroundPosition: `${viewport.x}px ${viewport.y}px`, backgroundSize: `${24 * viewport.zoom}px ${24 * viewport.zoom}px` }}>
           <svg ref={svgRef} className="scene" width="100%" height="100%" data-export role="img" aria-label={`${title} drawing canvas`}>
             <g data-camera transform={`translate(${viewport.x} ${viewport.y}) scale(${viewport.zoom})`}>
@@ -422,18 +429,18 @@ export default function Editor() {
               {marqueeBox && <rect className="editor-overlay marquee" x={marqueeBox.x} y={marqueeBox.y} width={marqueeBox.width} height={marqueeBox.height} vectorEffect="non-scaling-stroke"/>}
             </g>
           </svg>
-          {ready && !elements.length && <div className="empty-state"><div className="empty-kicker"><span/>Blank canvas</div><h1>Make the idea visible.</h1><p>Draw from scratch or lay down an editable starting structure.</p><div className="starter-actions"><button onClick={() => chooseTool("freehand")}><Pencil size={17}/><span><b>Start sketching</b><small>Pressure-aware pencil</small></span></button><button onClick={() => addTemplate("system")}><Waypoints size={17}/><span><b>System flow</b><small>Client → API → Data</small></span></button><button onClick={() => addTemplate("product")}><StickyNote size={17}/><span><b>Product map</b><small>Frame a product idea</small></span></button></div></div>}
-          {textEditor && textPosition && <textarea autoFocus className="text-editor" style={textPosition} value={textEditor.value} onChange={(event) => setTextEditor({ ...textEditor, value: event.target.value })} onBlur={finishText} onKeyDown={(event) => { if ((event.metaKey || event.ctrlKey) && event.key === "Enter") finishText(); if (event.key === "Escape") { event.preventDefault(); if (textEditor.isNew) { commit(history.present.filter((element) => element.id !== textEditor.id)); setSelectedIds([]); } setTextEditor(null); } }} placeholder="Type something…"/>}
+          {ready && !elements.length && !hasInteracted && <p className="empty-hint" aria-hidden="true">Choose a tool to start <span>·</span> ? for shortcuts</p>}
+          {textEditor && textPosition && <textarea autoFocus className="text-editor" style={textPosition} value={textEditor.value} onChange={(event) => setTextEditor({ ...textEditor, value: event.target.value })} onPointerDown={(event) => event.stopPropagation()} onBlur={finishText} onKeyDown={(event) => { if ((event.metaKey || event.ctrlKey) && event.key === "Enter") { event.preventDefault(); finishText(); } if (event.key === "Escape") { event.preventDefault(); if (textEditor.isNew) { commit(history.present.filter((element) => element.id !== textEditor.id)); setSelectedIds([]); } setTextEditor(null); } }} placeholder="Type something…" aria-label="Edit text"/>}
           {selectedElements.length > 0 && tool === "select" && <div className="selection-actions"><span>{selectedElements.length === 1 ? selected?.kind : `${selectedElements.length} items`}</span><button onClick={duplicateSelected} title="Duplicate (⌘D)"><Copy size={14}/></button><button onClick={deleteSelected} title="Delete"><Trash2 size={14}/></button></div>}
           <div className="zoom-controls"><button onClick={() => setZoom(viewport.zoom - .1)} aria-label="Zoom out"><Minus size={16}/></button><button className="zoom-value" onClick={() => setZoom(1)}>{Math.round(viewport.zoom * 100)}%</button><button onClick={() => setZoom(viewport.zoom + .1)} aria-label="Zoom in"><Plus size={16}/></button><span/><button onClick={fit} aria-label="Fit to content" title="Fit to content (0)"><Focus size={16}/></button></div>
           <div className="canvas-actions"><button className={showDots ? "active" : ""} onClick={() => setShowDots((value) => !value)} aria-label="Toggle dot grid" title="Toggle canvas dots"><Grid2X2 size={15}/></button><button onClick={() => setHelpOpen(true)} aria-label="Keyboard shortcuts" title="Shortcuts (?)"><HelpCircle size={15}/></button></div>
           <button className="mobile-properties" onClick={() => setInspectorOpen(true)} aria-label="Open styles"><SlidersHorizontal size={17}/></button>
         </div>
-        <Inspector element={selected} selectionCount={selectedElements.length} style={inspectorStyle} visible={stylePanelVisible} open={inspectorOpen} onClose={() => setInspectorOpen(false)} onStyle={updateStyle} onLabel={updateSelectedLabel} onAction={arrange}/>
+        <Inspector element={selected} selectionCount={selectedElements.length} style={inspectorStyle} visible={stylePanelVisible} open={inspectorOpen} onClose={() => setInspectorOpen(false)} onStyle={updateStyle} toolLocked={toolLocked} onToggleToolLock={toggleToolLock} onLabel={updateSelectedLabel} onAction={arrange}/>
       </div>
       <input ref={importRef} hidden type="file" accept=".json,.justdraw.json,application/json" onChange={importJson}/>
       {(libraryOpen || inspectorOpen) && <button className="drawer-scrim" onClick={() => { setLibraryOpen(false); setInspectorOpen(false); }} aria-label="Close panel"/>}
-      {helpOpen && <div className="modal-backdrop" role="presentation" onMouseDown={() => setHelpOpen(false)}><section className="help-dialog" role="dialog" aria-modal="true" aria-labelledby="help-title" onMouseDown={(event) => event.stopPropagation()}><header><div><span className="eyebrow">QUICK GUIDE</span><h2 id="help-title">Move at the speed of thought.</h2></div><button className="icon-button" onClick={() => setHelpOpen(false)} aria-label="Close help"><X size={18}/></button></header><div className="help-grid"><div><h3>Tools</h3>{[["V / H","Select / pan"],["R O D","Basic shapes"],["A / L","Arrow / line"],["P","Pencil"],["E","Drag eraser"],["Q","Lock active tool"]].map(([keys,label]) => <p key={label}><kbd>{keys}</kbd><span>{label}</span></p>)}</div><div><h3>Workflow</h3>{[["⌘ Z","Undo"],["⇧ ⌘ Z","Redo"],["⌘ A","Select all"],["⌘ D","Duplicate"],["↑ ↓ ← →","Nudge"],["0","Fit content"]].map(([keys,label]) => <p key={label}><kbd>{keys}</kbd><span>{label}</span></p>)}</div></div><footer><RotateCcw size={15}/><span>Your board saves locally in this browser.</span></footer></section></div>}
+      {helpOpen && <div className="modal-backdrop" role="presentation" onMouseDown={() => setHelpOpen(false)}><section className="help-dialog" role="dialog" aria-modal="true" aria-labelledby="help-title" onMouseDown={(event) => event.stopPropagation()}><header><div><span className="eyebrow">SHORTCUTS</span><h2 id="help-title">A few keys, right when you need them.</h2></div><button className="icon-button" onClick={() => setHelpOpen(false)} aria-label="Close help"><X size={18}/></button></header><div className="help-grid"><div><h3>Draw</h3>{[["R / O / D","Rectangle, ellipse, diamond"],["A / L","Arrow, line"],["P","Pencil"],["T / N","Text, note"],["E","Use the eraser"]].map(([keys,label]) => <p key={label}><kbd>{keys}</kbd><span>{label}</span></p>)}</div><div><h3>Navigate</h3>{[["V","Select"],["H","Hand tool"],["Space","Hold to pan"],["0","Fit content"],["?","Open this guide"]].map(([keys,label]) => <p key={label}><kbd>{keys}</kbd><span>{label}</span></p>)}</div><div><h3>Edit</h3>{[["⌘ / Ctrl Z","Undo"],["⌘ / Ctrl ⇧ Z","Redo"],["⌘ / Ctrl A","Select all"],["⌘ / Ctrl D","Duplicate"],["Arrow keys","Nudge selected"],["Esc","Cancel or select"]].map(([keys,label]) => <p key={label}><kbd>{keys}</kbd><span>{label}</span></p>)}</div></div><footer><RotateCcw size={15}/><span>Your board saves locally in this browser. Text fields keep their own typing shortcuts.</span></footer></section></div>}
     </main>
   );
 }

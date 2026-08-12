@@ -13,6 +13,8 @@ interface Props {
   open: boolean;
   onClose: () => void;
   onStyle: (style: Partial<ElementStyle>) => void;
+  toolLocked: boolean;
+  onToggleToolLock: () => void;
   onLabel: (label: string) => void;
   onAction: (action: "duplicate" | "delete" | "forward" | "backward") => void;
 }
@@ -26,7 +28,7 @@ function Choice<T extends string | number>({ value, current, label, children, on
   return <button type="button" className={value === current ? "active" : ""} onClick={() => onChoose(value)} aria-pressed={value === current} aria-label={label} title={label}>{children}</button>;
 }
 
-function InspectorBase({ element, selectionCount, style, visible, open, onClose, onStyle, onLabel, onAction }: Props) {
+function InspectorBase({ element, selectionCount, style, visible, open, onClose, onStyle, toolLocked, onToggleToolLock, onLabel, onAction }: Props) {
   const hasText = selectionCount === 1 && Boolean(element) && !["line", "arrow", "freehand"].includes(element!.kind);
   const hasFill = !element || !["line", "arrow", "freehand", "text"].includes(element.kind);
   const heading = selectionCount > 1 ? `${selectionCount} selected` : element ? element.kind[0].toUpperCase() + element.kind.slice(1) : "New shapes";
@@ -34,6 +36,7 @@ function InspectorBase({ element, selectionCount, style, visible, open, onClose,
     <aside className={`inspector contextual-panel${visible ? " is-visible" : ""}${open ? " is-open" : ""}`} aria-label="Style controls">
       <header className="panel-heading inspector-heading"><div><span className="eyebrow">STYLE</span><h2>{heading}</h2></div><button className="icon-button mobile-only" onClick={onClose} aria-label="Close properties"><PanelRightClose size={17}/></button></header>
       <div className="inspector-scroll">
+        {!element && visible && <section className="property-section tool-preference"><h3>Drawing</h3><button type="button" className={`tool-lock-action${toolLocked ? " is-active" : ""}`} onClick={onToggleToolLock} aria-pressed={toolLocked} title="Keep the current tool selected after each mark"><span>{toolLocked ? "Keep drawing" : "Return to select"}</span><small>{toolLocked ? "This tool stays selected" : "Choose this tool again for another mark"}</small></button></section>}
         {hasText && <label className="field"><span>Label</span><textarea rows={2} value={element?.label ?? ""} onChange={(event) => onLabel(event.target.value)} placeholder="Add a label"/></label>}
         <section className="property-section"><h3>Stroke</h3><div className="swatch-row">{STROKES.map((color) => <Swatch key={color} color={color} active={style.stroke === color} onClick={() => onStyle({ stroke: color })}/>)}</div></section>
         {hasFill && <section className="property-section"><h3>Background</h3><div className="swatch-row">{FILLS.map((color) => <Swatch key={color} color={color} active={style.fill === color} onClick={() => onStyle({ fill: color })}/>)}</div></section>}

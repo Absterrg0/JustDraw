@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { commitHistory, createHistory, redoHistory, undoHistory } from "./history";
-import { DEFAULT_STYLE, createElement, createFreehand, elementIntersectsBox, normalizeBounds, pointInElement, screenToWorld, zoomAt } from "./model";
+import { DEFAULT_STYLE, createElement, createFreehand, createText, elementIntersectsBox, normalizeBounds, pointInElement, screenToWorld, zoomAt } from "./model";
 import { migrateLegacyDocument, parseDocument } from "./persistence";
 import { freehandOutlinePath, roughCacheSize, roughElementPaths } from "./rough";
 
@@ -14,6 +14,14 @@ describe("editor model", () => {
     const element = createElement("rectangle", { x: 40, y: 50 }, { x: 10, y: 20 }, DEFAULT_STYLE);
     expect(element).toMatchObject({ kind: "rectangle", x: 10, y: 20, width: 30, height: 30 });
     expect(() => JSON.stringify(element)).not.toThrow();
+  });
+
+  it("creates an editable text or note element exactly at the placement point", () => {
+    const position = { x: 48, y: 72 };
+    const text = createText(position, "text");
+    const note = createText(position, "note");
+    expect(text).toMatchObject({ kind: "text", x: 48, y: 72, width: 160, height: 42, label: "" });
+    expect(note).toMatchObject({ kind: "note", x: 48, y: 72, width: 180, height: 120, label: "", style: { fill: "#fff2a8", fillStyle: "solid" } });
   });
 
   it("moves backward and forward through history", () => {
