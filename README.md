@@ -22,15 +22,17 @@ pnpm start
 
 - Serializable, React-driven SVG scene with crisp rendering at every zoom level
 - Rectangle, ellipse, diamond, line, arrow, freehand, text, and sticky-note tools
-- Deterministic hand-drawn outlines with adjustable roughness
-- Select, move, resize, duplicate, delete, and reorder elements
+- Deterministic Rough.js outlines with hachure, cross-hatch, and solid fills
+- Pressure-aware perfect-freehand pencil strokes with natural rounded ends
+- Multi-select, marquee, group move, resize, endpoint editing, duplicate, delete, and reorder
 - Editable labels through a native textarea overlay with clipboard and IME support
 - Searchable preset library for people, flowcharts, architecture, and product/UI diagrams
 - Insertable system-flow and product-map templates
 - Pointer-centered trackpad zoom, pan, reset, and fit-to-content controls
 - Undo/redo, copy/paste, keyboard shortcuts, and touch/pen pointer support
 - JSON import/export, editable SVG export, and high-resolution PNG export
-- Responsive inspector and library drawers for tablets and phones
+- Floating canvas-first chrome, contextual visual style controls, and mobile bottom sheets
+- Drag eraser, reusable tool lock, optional dot paper, and editable compound library scenes
 
 ## Shortcuts
 
@@ -41,6 +43,10 @@ pnpm start
 | Rectangle / ellipse / diamond | `R` / `O` / `D` |
 | Arrow / line | `A` / `L` |
 | Pencil / text / note | `P` / `T` / `N` |
+| Eraser | `E` |
+| Lock active drawing tool | `Q` |
+| Select all | `Ctrl/Cmd+A` |
+| Nudge selection | Arrow keys (`Shift` for 10px) |
 | Delete selected | `Delete` or `Backspace` |
 | Undo / redo | `Ctrl/Cmd+Z` / `Shift+Ctrl/Cmd+Z` |
 | Copy / paste / duplicate | `Ctrl/Cmd+C` / `Ctrl/Cmd+V` / `Ctrl/Cmd+D` |
@@ -73,4 +79,4 @@ Unit tests cover scene geometry, element creation, history behavior, persistence
 
 ## Stack
 
-Next.js 16 App Router, React 19, TypeScript 6, Tailwind CSS 4, Lucide React, and Vitest 4. pnpm is the sole package manager.
+Next.js 16 App Router, React 19, TypeScript 6, Tailwind CSS 4, Rough.js, perfect-freehand, Lucide React, and Vitest 4. pnpm is the sole package manager.

@@ -15,6 +15,7 @@ export const STORAGE_KEY = "justdraw.document.v2";
 export const DEFAULT_STYLE: ElementStyle = {
   stroke: "#1d1d1f",
   fill: "transparent",
+  fillStyle: "hachure",
   strokeWidth: 2,
   strokeStyle: "solid",
   opacity: 1,
@@ -22,6 +23,8 @@ export const DEFAULT_STYLE: ElementStyle = {
   corner: 8,
   fontSize: 18,
   textAlign: "center",
+  fontFamily: "hand",
+  arrowEnd: "arrow",
 };
 
 export const DEFAULT_VIEWPORT: Viewport = { x: 0, y: 0, zoom: 1 };
@@ -101,7 +104,7 @@ export function createFreehand(points: Point[], style: ElementStyle = DEFAULT_ST
     y,
     width: Math.max(...xs) - x,
     height: Math.max(...ys) - y,
-    points: points.map((p) => ({ x: p.x - x, y: p.y - y })),
+    points: points.map((p) => ({ x: p.x - x, y: p.y - y, ...(p.pressure === undefined ? {} : { pressure: p.pressure }) })),
     seed: Math.floor(Math.random() * 100_000),
     style: { ...style, fill: "transparent" },
   };
@@ -112,7 +115,7 @@ export function createText(position: Point, kind: "text" | "note" = "text", styl
     kind,
     position,
     { x: position.x + (kind === "note" ? 180 : 160), y: position.y + (kind === "note" ? 120 : 42) },
-    { ...style, fill: kind === "note" ? "#fff2a8" : "transparent" },
+    { ...style, fill: kind === "note" ? "#fff2a8" : "transparent", fillStyle: kind === "note" ? "solid" : style.fillStyle },
     { label: "" },
   ) as ShapeElement;
 }
@@ -143,6 +146,21 @@ export function elementBounds(element: SceneElement) {
     return normalizeBounds({ x: element.x, y: element.y }, { x: element.x + element.width, y: element.y + element.height });
   }
   return { x: element.x, y: element.y, width: element.width, height: element.height };
+}
+
+export function elementsBounds(elements: SceneElement[]) {
+  if (!elements.length) return null;
+  const boxes = elements.map(elementBounds);
+  const x = Math.min(...boxes.map((box) => box.x));
+  const y = Math.min(...boxes.map((box) => box.y));
+  const right = Math.max(...boxes.map((box) => box.x + box.width));
+  const bottom = Math.max(...boxes.map((box) => box.y + box.height));
+  return { x, y, width: right - x, height: bottom - y };
+}
+
+export function elementIntersectsBox(element: SceneElement, box: { x: number; y: number; width: number; height: number }) {
+  const bounds = elementBounds(element);
+  return bounds.x <= box.x + box.width && bounds.x + bounds.width >= box.x && bounds.y <= box.y + box.height && bounds.y + bounds.height >= box.y;
 }
 
 export function pointInElement(point: Point, element: SceneElement, padding = 8) {

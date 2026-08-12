@@ -1,10 +1,11 @@
 import { memo } from "react";
-import { dashArray, elementPath, smoothFreehandPath } from "@/core/editor/rough";
+import { freehandOutlinePath, roughElementPaths } from "@/core/editor/rough";
 import type { SceneElement } from "@/core/editor/types";
 
 interface Props {
   element: SceneElement;
   selected: boolean;
+  erasing?: boolean;
   onPointerDown: (event: React.PointerEvent<SVGGElement>, element: SceneElement) => void;
   onDoubleClick: (element: SceneElement) => void;
 }
@@ -48,14 +49,13 @@ function IconGlyph({ iconKey, x, y, size, color }: { iconKey?: string; x: number
   }
 }
 
-function SceneElementViewBase({ element, selected, onPointerDown, onDoubleClick }: Props) {
+function SceneElementViewBase({ element, selected, erasing = false, onPointerDown, onDoubleClick }: Props) {
   const { style } = element;
   const isText = element.kind === "text";
   const noShape = isText;
-  const path = !noShape ? elementPath(element) : "";
+  const paths = !noShape && element.kind !== "freehand" ? roughElementPaths(element) : [];
   const labelX = element.x + element.width / 2;
   const labelY = element.y + element.height / 2;
-  const hasRoughDouble = style.roughness > 0 && !["freehand", "text"].includes(element.kind);
   const iconSize = Math.min(Math.max(28, element.height * .38), 44);
   const iconTop = element.y + Math.max(10, element.height * .15);
   const textY = element.kind === "icon" ? element.y + element.height - 18 : labelY;
@@ -64,39 +64,20 @@ function SceneElementViewBase({ element, selected, onPointerDown, onDoubleClick 
   return (
     <g
       data-element-id={element.id}
-      className={`scene-element${selected ? " is-selected" : ""}`}
+      className={`scene-element${selected ? " is-selected" : ""}${erasing ? " is-erasing" : ""}`}
       onPointerDown={(event) => onPointerDown(event, element)}
       onDoubleClick={() => onDoubleClick(element)}
       opacity={style.opacity}
     >
-      {!noShape && (
-        <>
-          <path
-            d={path}
-            fill={element.kind === "freehand" || element.kind === "line" || element.kind === "arrow" ? "none" : style.fill}
-            stroke={style.stroke}
-            strokeWidth={style.strokeWidth}
-            strokeDasharray={dashArray(style.strokeStyle, style.strokeWidth)}
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            markerEnd={element.kind === "arrow" ? "url(#arrowhead)" : undefined}
-            vectorEffect="non-scaling-stroke"
-          />
-          {hasRoughDouble && (
-            <path
-              d={elementPath(element, 1)}
-              fill="none"
-              stroke={style.stroke}
-              strokeWidth={Math.max(.6, style.strokeWidth * .48)}
-              strokeDasharray={dashArray(style.strokeStyle, style.strokeWidth)}
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              opacity={.45}
-              vectorEffect="non-scaling-stroke"
-            />
-          )}
-        </>
-      )}
+      {(element.kind === "rectangle" || element.kind === "note" || element.kind === "icon" || element.kind === "text") && <rect className="element-hit-target" x={element.x} y={element.y} width={Math.max(1, element.width)} height={Math.max(1, element.height)} fill="transparent" stroke="none" pointerEvents="all"/>}
+      {element.kind === "ellipse" && <ellipse className="element-hit-target" cx={element.x + element.width / 2} cy={element.y + element.height / 2} rx={Math.max(1, element.width / 2)} ry={Math.max(1, element.height / 2)} fill="transparent" stroke="none" pointerEvents="all"/>}
+      {element.kind === "diamond" && <polygon className="element-hit-target" points={`${labelX},${element.y} ${element.x + element.width},${labelY} ${labelX},${element.y + element.height} ${element.x},${labelY}`} fill="transparent" stroke="none" pointerEvents="all"/>}
+      {(element.kind === "arrow" || element.kind === "line") && <path className="element-hit-target" d={`M ${element.x} ${element.y} L ${element.x + element.width} ${element.y + element.height}`} fill="none" stroke="transparent" strokeWidth={Math.max(14, style.strokeWidth * 5)} strokeLinecap="round" pointerEvents="stroke"/>}
+      {element.kind === "freehand" && <path className="element-hit-target" d={freehandOutlinePath(element.points.map((point) => ({ x: element.x + point.x, y: element.y + point.y, pressure: point.pressure })), Math.max(12, style.strokeWidth * 4))} fill="transparent" stroke="transparent" strokeWidth={12} pointerEvents="all"/>}
+      {!noShape && element.kind !== "freehand" && paths.map((path, index) => (
+        <path key={`${element.id}-rough-${index}`} d={path.d} fill={path.fill ?? "none"} stroke={path.stroke === "none" ? undefined : path.stroke} strokeWidth={path.strokeWidth} strokeLinecap="round" strokeLinejoin="round" vectorEffect="non-scaling-stroke"/>
+      ))}
+      {element.kind === "freehand" && <path d={freehandOutlinePath(element.points.map((point) => ({ x: element.x + point.x, y: element.y + point.y, pressure: point.pressure })), style.strokeWidth, !element.points.some((point) => point.pressure !== undefined))} fill={style.stroke} stroke="none"/>}
       {element.kind === "icon" && <IconGlyph iconKey={element.iconKey} x={labelX - iconSize / 2} y={iconTop} size={iconSize} color={style.stroke}/>} 
       {element.label && lines.map((line, index) => (
         <text
@@ -106,15 +87,12 @@ function SceneElementViewBase({ element, selected, onPointerDown, onDoubleClick 
           textAnchor={style.textAlign === "left" ? "start" : style.textAlign === "right" ? "end" : "middle"}
           dominantBaseline="middle"
           fill={style.stroke}
-          fontFamily="var(--font-geist-sans)"
+          fontFamily={style.fontFamily === "hand" ? "var(--font-hand), cursive" : style.fontFamily === "mono" ? "var(--font-geist-mono), monospace" : "var(--font-geist-sans), sans-serif"}
           fontSize={style.fontSize}
           fontWeight={element.kind === "note" ? 520 : 450}
           style={{ userSelect: "none", pointerEvents: "none" }}
         >{line}</text>
       ))}
-      {element.kind === "freehand" && selected && (
-        <path d={smoothFreehandPath(element.points.map((p) => ({ x: element.x + p.x, y: element.y + p.y })))} fill="none" stroke="transparent" strokeWidth={16}/>
-      )}
     </g>
   );
 }

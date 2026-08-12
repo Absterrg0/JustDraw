@@ -2,9 +2,9 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  ArrowDownToLine, Box, Circle, Diamond, Download, FileJson, Focus, Hand, HelpCircle,
-  ImageDown, Library, Menu, Minus, MousePointer2, Pencil, Plus, Redo2, RotateCcw, Save,
-  Slash, StickyNote, Trash2, Type, Undo2, Upload, Waypoints, X,
+  ArrowDownToLine, Box, Check, Circle, Copy, Diamond, Download, Eraser, FileJson, Focus, Grid2X2,
+  Hand, HelpCircle, ImageDown, Library, Lock, Menu, Minus, MoreHorizontal, MousePointer2, Pencil,
+  Plus, Redo2, RotateCcw, SlidersHorizontal, Slash, StickyNote, Trash2, Type, Undo2, Unlock, Upload, Waypoints, X,
 } from "lucide-react";
 import { Inspector } from "./Inspector";
 import { LibraryPanel, type LibraryItem } from "./LibraryPanel";
@@ -12,33 +12,46 @@ import { SceneElementView } from "./SceneElementView";
 import { commitHistory, createHistory, redoHistory, undoHistory } from "@/core/editor/history";
 import {
   DEFAULT_STYLE, STORAGE_KEY, cloneElements, constrainLine, createElement, createFreehand, createText,
-  elementBounds, fitViewport, patchElement, pointInElement, screenToWorld, zoomAt,
+  elementBounds, elementIntersectsBox, elementsBounds, fitViewport, normalizeBounds, patchElement,
+  pointInElement, screenToWorld, zoomAt,
 } from "@/core/editor/model";
 import { migrateLegacyDocument, parseDocument } from "@/core/editor/persistence";
-import { productMapTemplate, systemFlowTemplate } from "@/core/editor/templates";
+import { libraryPreset, productMapTemplate, systemFlowTemplate } from "@/core/editor/templates";
 import type { ElementStyle, Point, SceneDocument, SceneElement, Tool, Viewport } from "@/core/editor/types";
 
-const TOOLS: { id: Tool; label: string; shortcut: string; icon: React.ComponentType<{ size?: number; strokeWidth?: number }> }[] = [
-  { id: "select", label: "Select", shortcut: "V", icon: MousePointer2 },
-  { id: "hand", label: "Hand", shortcut: "H", icon: Hand },
-  { id: "rectangle", label: "Rectangle", shortcut: "R", icon: Box },
-  { id: "ellipse", label: "Ellipse", shortcut: "O", icon: Circle },
-  { id: "diamond", label: "Diamond", shortcut: "D", icon: Diamond },
-  { id: "arrow", label: "Arrow", shortcut: "A", icon: Waypoints },
-  { id: "line", label: "Line", shortcut: "L", icon: Slash },
-  { id: "freehand", label: "Pencil", shortcut: "P", icon: Pencil },
-  { id: "text", label: "Text", shortcut: "T", icon: Type },
-  { id: "note", label: "Note", shortcut: "N", icon: StickyNote },
-  { id: "library", label: "Library", shortcut: "", icon: Library },
+const TOOLS: { id: Tool; label: string; shortcut: string; group: "navigate" | "draw" | "insert"; icon: React.ComponentType<{ size?: number; strokeWidth?: number }> }[] = [
+  { id: "select", label: "Select", shortcut: "V", group: "navigate", icon: MousePointer2 },
+  { id: "hand", label: "Hand", shortcut: "H", group: "navigate", icon: Hand },
+  { id: "rectangle", label: "Rectangle", shortcut: "R", group: "draw", icon: Box },
+  { id: "ellipse", label: "Ellipse", shortcut: "O", group: "draw", icon: Circle },
+  { id: "diamond", label: "Diamond", shortcut: "D", group: "draw", icon: Diamond },
+  { id: "arrow", label: "Arrow", shortcut: "A", group: "draw", icon: Waypoints },
+  { id: "line", label: "Line", shortcut: "L", group: "draw", icon: Slash },
+  { id: "freehand", label: "Pencil", shortcut: "P", group: "draw", icon: Pencil },
+  { id: "text", label: "Text", shortcut: "T", group: "draw", icon: Type },
+  { id: "note", label: "Note", shortcut: "N", group: "draw", icon: StickyNote },
+  { id: "eraser", label: "Eraser", shortcut: "E", group: "draw", icon: Eraser },
+  { id: "library", label: "Library", shortcut: "", group: "insert", icon: Library },
 ];
 
-type Interaction =
-  | { mode: "draw"; start: Point; kind: Exclude<Tool, "select" | "hand" | "library" | "text" | "note">; points?: Point[] }
-  | { mode: "move"; start: Point; elementId: string; original: SceneElement[] }
-  | { mode: "resize"; start: Point; elementId: string; original: SceneElement[]; handle: "nw" | "ne" | "se" | "sw" }
-  | { mode: "pan"; startScreen: Point; viewport: Viewport };
+const MOBILE_TOOL_LABELS: Partial<Record<Tool, string>> = {
+  rectangle: "Box",
+  freehand: "Draw",
+};
 
-type TextEditor = { id: string; value: string } | null;
+type DrawTool = Exclude<Tool, "select" | "hand" | "library" | "text" | "note" | "eraser">;
+type Handle = "nw" | "ne" | "se" | "sw";
+type Interaction =
+  | { mode: "draw"; start: Point; kind: DrawTool; points?: Point[]; seed: number; style: ElementStyle; pointerType: string }
+  | { mode: "move"; start: Point; ids: string[]; original: SceneElement[] }
+  | { mode: "resize"; start: Point; elementId: string; original: SceneElement[]; handle: Handle }
+  | { mode: "endpoint"; elementId: string; end: "start" | "end"; original: SceneElement[] }
+  | { mode: "pan"; startScreen: Point; viewport: Viewport }
+  | { mode: "marquee"; start: Point; current: Point; append: boolean }
+  | { mode: "erase"; original: SceneElement[]; ids: Set<string> };
+
+type TextEditor = { id: string; value: string; isNew?: boolean } | null;
+const UI_PREF_KEY = "justdraw.ui.v1";
 
 function isFormTarget(target: EventTarget | null) {
   return target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement || (target instanceof HTMLElement && target.isContentEditable);
@@ -57,13 +70,17 @@ function cleanFileName(value: string) {
   return value.trim().replace(/[^a-z0-9]+/gi, "-").replace(/^-|-$/g, "").toLowerCase() || "untitled-board";
 }
 
-function SelectionBox({ element, onHandleDown }: { element: SceneElement; onHandleDown: (event: React.PointerEvent<SVGCircleElement>, handle: "nw" | "ne" | "se" | "sw") => void }) {
-  const box = elementBounds(element);
-  const canResize = !["line", "arrow", "freehand"].includes(element.kind);
-  const handles = [
-    ["nw", box.x, box.y], ["ne", box.x + box.width, box.y], ["se", box.x + box.width, box.y + box.height], ["sw", box.x, box.y + box.height],
-  ] as const;
-  return <g className="editor-overlay selection-box"><rect x={box.x - 5} y={box.y - 5} width={box.width + 10} height={box.height + 10} fill="none" stroke="#4f6df5" strokeWidth="1.5" strokeDasharray="5 4" vectorEffect="non-scaling-stroke"/>{canResize && handles.map(([handle, x, y]) => <circle key={handle} cx={x} cy={y} r="5" fill="white" stroke="#4f6df5" strokeWidth="2" vectorEffect="non-scaling-stroke" onPointerDown={(event) => onHandleDown(event, handle)}/>)}</g>;
+function SelectionOverlay({ elements, single, onHandleDown, onEndpointDown }: { elements: SceneElement[]; single: SceneElement | null; onHandleDown: (event: React.PointerEvent<SVGCircleElement>, handle: Handle) => void; onEndpointDown: (event: React.PointerEvent<SVGCircleElement>, end: "start" | "end") => void }) {
+  const box = elementsBounds(elements);
+  if (!box) return null;
+  const canResize = elements.length === 1 && single && !["line", "arrow", "freehand"].includes(single.kind);
+  const isLinear = elements.length === 1 && single && (single.kind === "line" || single.kind === "arrow");
+  const handles = [["nw", box.x, box.y], ["ne", box.x + box.width, box.y], ["se", box.x + box.width, box.y + box.height], ["sw", box.x, box.y + box.height]] as const;
+  return <g className="editor-overlay selection-box">
+    <rect x={box.x - 6} y={box.y - 6} width={box.width + 12} height={box.height + 12} fill="none" stroke="#4f6df5" strokeWidth="1.5" strokeDasharray={elements.length > 1 ? "7 4" : "5 4"} vectorEffect="non-scaling-stroke"/>
+    {canResize && handles.map(([handle, x, y]) => <circle key={handle} cx={x} cy={y} r="5.5" fill="white" stroke="#4f6df5" strokeWidth="2" vectorEffect="non-scaling-stroke" onPointerDown={(event) => onHandleDown(event, handle)}/>)}
+    {isLinear && <><circle cx={single.x} cy={single.y} r="6" fill="white" stroke="#4f6df5" strokeWidth="2" vectorEffect="non-scaling-stroke" onPointerDown={(event) => onEndpointDown(event, "start")}/><circle cx={single.x + single.width} cy={single.y + single.height} r="6" fill="white" stroke="#4f6df5" strokeWidth="2" vectorEffect="non-scaling-stroke" onPointerDown={(event) => onEndpointDown(event, "end")}/></>}
+  </g>;
 }
 
 export default function Editor() {
@@ -71,15 +88,21 @@ export default function Editor() {
   const [viewport, setViewport] = useState<Viewport>({ x: 0, y: 0, zoom: 1 });
   const [title, setTitle] = useState("Untitled board");
   const [tool, setTool] = useState<Tool>("select");
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [toolLocked, setToolLocked] = useState(false);
+  const [currentStyle, setCurrentStyle] = useState<ElementStyle>({ ...DEFAULT_STYLE });
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [transient, setTransient] = useState<SceneElement[] | null>(null);
   const [draft, setDraft] = useState<SceneElement | null>(null);
+  const [marquee, setMarquee] = useState<{ start: Point; current: Point } | null>(null);
+  const [eraseIds, setEraseIds] = useState<string[]>([]);
   const [textEditor, setTextEditor] = useState<TextEditor>(null);
   const [libraryOpen, setLibraryOpen] = useState(false);
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [mobileToolsOpen, setMobileToolsOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
+  const [showDots, setShowDots] = useState(false);
   const [saved, setSaved] = useState(true);
   const [ready, setReady] = useState(false);
   const [spacePressed, setSpacePressed] = useState(false);
@@ -90,53 +113,56 @@ export default function Editor() {
   const importRef = useRef<HTMLInputElement>(null);
   const clipboardRef = useRef<SceneElement[]>([]);
   const elements = transient ?? history.present;
-  const selected = useMemo(() => elements.find((element) => element.id === selectedId) ?? null, [elements, selectedId]);
+  const sceneViewRef = useRef({ elements: history.present, viewport });
+  const selectedElements = useMemo(() => elements.filter((element) => selectedIds.includes(element.id)), [elements, selectedIds]);
+  const selected = selectedElements.length === 1 ? selectedElements[0] : null;
+  const stylePanelVisible = selectedElements.length > 0 || !["select", "hand", "eraser", "library"].includes(tool);
+  const inspectorStyle = selected?.style ?? selectedElements[0]?.style ?? currentStyle;
+
+  useEffect(() => {
+    sceneViewRef.current = { elements: history.present, viewport };
+  }, [history.present, viewport]);
 
   const commit = useCallback((next: SceneElement[]) => {
     setHistory((current) => commitHistory(current, next));
     setTransient(null);
     setSaved(false);
   }, []);
-
-  const undo = useCallback(() => {
-    if (!history.past.length) return;
-    setSaved(false);
-    setHistory(undoHistory);
-  }, [history.past.length]);
-
-  const redo = useCallback(() => {
-    if (!history.future.length) return;
-    setSaved(false);
-    setHistory(redoHistory);
-  }, [history.future.length]);
-
-  const updateViewport = useCallback((next: React.SetStateAction<Viewport>) => {
-    setSaved(false);
-    setViewport(next);
-  }, []);
+  const undo = useCallback(() => { setHistory((current) => current.past.length ? undoHistory(current) : current); setSaved(false); }, []);
+  const redo = useCallback(() => { setHistory((current) => current.future.length ? redoHistory(current) : current); setSaved(false); }, []);
+  const updateViewport = useCallback((next: React.SetStateAction<Viewport>) => { setSaved(false); setViewport(next); }, []);
 
   useEffect(() => {
     const board = boardRef.current;
     if (!board) return;
-    const observer = new ResizeObserver(([entry]) => {
-      if (entry) setBoardSize({ width: entry.contentRect.width, height: entry.contentRect.height });
-    });
+    const observer = new ResizeObserver(([entry]) => { if (entry) setBoardSize({ width: entry.contentRect.width, height: entry.contentRect.height }); });
     observer.observe(board);
     return () => observer.disconnect();
   }, []);
+
+  useEffect(() => {
+    if (!ready) return;
+    const current = sceneViewRef.current;
+    const bounds = elementsBounds(current.elements);
+    if (!bounds) return;
+    const left = bounds.x * current.viewport.zoom + current.viewport.x;
+    const top = bounds.y * current.viewport.zoom + current.viewport.y;
+    const right = (bounds.x + bounds.width) * current.viewport.zoom + current.viewport.x;
+    const bottom = (bounds.y + bounds.height) * current.viewport.zoom + current.viewport.y;
+    const margin = 44;
+    const outside = right < margin || left > boardSize.width - margin || bottom < margin || top > boardSize.height - margin;
+    if (outside) setViewport(fitViewport(current.elements, boardSize));
+  }, [boardSize, ready]);
 
   useEffect(() => {
     const frame = window.requestAnimationFrame(() => {
       const stored = parseDocument(localStorage.getItem(STORAGE_KEY));
       const migrated = stored ?? migrateLegacyDocument(localStorage.getItem("canvasData"));
       if (migrated) {
-        setTitle(migrated.title);
-        setHistory(createHistory(migrated.elements));
-        setViewport(migrated.viewport);
+        setTitle(migrated.title); setHistory(createHistory(migrated.elements)); setViewport(migrated.viewport);
         if (!stored) localStorage.setItem(STORAGE_KEY, JSON.stringify(migrated));
-      } else if (boardRef.current) {
-        setViewport({ x: boardRef.current.clientWidth / 2 - 400, y: boardRef.current.clientHeight / 2 - 280, zoom: 1 });
-      }
+      } else if (boardRef.current) setViewport({ x: boardRef.current.clientWidth / 2 - 400, y: boardRef.current.clientHeight / 2 - 280, zoom: 1 });
+      try { setShowDots(Boolean(JSON.parse(localStorage.getItem(UI_PREF_KEY) ?? "{}").showDots)); } catch { /* use clean paper */ }
       setReady(true);
     });
     return () => window.cancelAnimationFrame(frame);
@@ -147,10 +173,11 @@ export default function Editor() {
     const timer = window.setTimeout(() => {
       const doc: SceneDocument = { version: 2, title, elements: history.present, viewport, updatedAt: new Date().toISOString() };
       localStorage.setItem(STORAGE_KEY, JSON.stringify(doc));
+      localStorage.setItem(UI_PREF_KEY, JSON.stringify({ version: 1, showDots }));
       setSaved(true);
     }, 550);
     return () => window.clearTimeout(timer);
-  }, [history.present, ready, title, viewport]);
+  }, [history.present, ready, showDots, title, viewport]);
 
   const clientPoint = useCallback((event: { clientX: number; clientY: number }) => {
     const rect = boardRef.current?.getBoundingClientRect();
@@ -158,316 +185,249 @@ export default function Editor() {
   }, []);
   const eventWorld = useCallback((event: { clientX: number; clientY: number }) => screenToWorld(clientPoint(event), viewport), [clientPoint, viewport]);
 
+  const chooseTool = useCallback((next: Tool) => {
+    if (next === "library") { setLibraryOpen((open) => !open); setTool("library"); }
+    else { setTool(next); setLibraryOpen(false); }
+    setMenuOpen(false);
+    setMobileToolsOpen(false);
+  }, []);
+
   const beginText = useCallback((position: Point, kind: "text" | "note" = "text") => {
-    const element = createText(position, kind);
+    const element = createText(position, kind, currentStyle);
     commit([...history.present, element]);
-    setSelectedId(element.id);
-    setTextEditor({ id: element.id, value: "" });
-    setTool("select");
+    setSelectedIds([element.id]);
+    setTextEditor({ id: element.id, value: "", isNew: true });
+    if (!toolLocked) setTool("select");
     setInspectorOpen(true);
-  }, [commit, history.present]);
+  }, [commit, currentStyle, history.present, toolLocked]);
+
+  const beginErase = useCallback((pointerId: number, point: Point, initial?: SceneElement) => {
+    boardRef.current?.setPointerCapture(pointerId);
+    const hit = initial ?? [...history.present].reverse().find((element) => pointInElement(point, element, 8 / viewport.zoom));
+    const ids = new Set(hit ? [hit.id] : []);
+    interactionRef.current = { mode: "erase", original: history.present, ids };
+    setEraseIds([...ids]);
+  }, [history.present, viewport.zoom]);
 
   const handleBoardPointerDown = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
     if (event.button !== 0 && event.button !== 1) return;
-    if ((event.target as Element).closest("button, input, textarea, select, [data-element-id], .selection-box")) return;
-    const screen = clientPoint(event);
-    const world = screenToWorld(screen, viewport);
+    if ((event.target as Element).closest("button, input, textarea, select, .selection-box")) return;
+    const screen = clientPoint(event); const world = screenToWorld(screen, viewport);
     event.currentTarget.setPointerCapture(event.pointerId);
-    if (tool === "hand" || spacePressed || event.button === 1) {
-      interactionRef.current = { mode: "pan", startScreen: screen, viewport };
-      return;
-    }
+    if (tool === "hand" || spacePressed || event.button === 1) { interactionRef.current = { mode: "pan", startScreen: screen, viewport }; return; }
+    if (tool === "eraser") { beginErase(event.pointerId, world); return; }
     if (tool === "select") {
-      const hit = [...elements].reverse().find((element) => pointInElement(world, element, 4 / viewport.zoom));
-      setSelectedId(hit?.id ?? null);
-      if (!hit) setInspectorOpen(false);
+      interactionRef.current = { mode: "marquee", start: world, current: world, append: event.shiftKey };
+      setMarquee({ start: world, current: world });
+      if (!event.shiftKey) setSelectedIds([]);
+      setInspectorOpen(false);
       return;
     }
     if (tool === "library") { setLibraryOpen(true); return; }
     if (tool === "text" || tool === "note") { beginText(world, tool); return; }
-    interactionRef.current = { mode: "draw", start: world, kind: tool, ...(tool === "freehand" ? { points: [world] } : {}) };
-  }, [beginText, clientPoint, elements, spacePressed, tool, viewport]);
+    interactionRef.current = { mode: "draw", start: world, kind: tool, points: tool === "freehand" ? [{ ...world, pressure: event.pointerType === "pen" ? event.pressure : undefined }] : undefined, seed: Math.floor(Math.random() * 100_000), style: { ...currentStyle }, pointerType: event.pointerType };
+  }, [beginErase, beginText, clientPoint, currentStyle, spacePressed, tool, viewport]);
 
   const handleElementPointerDown = useCallback((event: React.PointerEvent<SVGGElement>, element: SceneElement) => {
-    if (tool !== "select" && !spacePressed) return;
-    event.stopPropagation();
-    boardRef.current?.setPointerCapture(event.pointerId);
-    if (spacePressed) {
-      interactionRef.current = { mode: "pan", startScreen: clientPoint(event), viewport };
-      return;
-    }
-    setSelectedId(element.id);
-    setInspectorOpen(true);
-    interactionRef.current = { mode: "move", start: eventWorld(event), elementId: element.id, original: history.present };
-  }, [clientPoint, eventWorld, history.present, spacePressed, tool, viewport]);
+    if (spacePressed) { event.stopPropagation(); boardRef.current?.setPointerCapture(event.pointerId); interactionRef.current = { mode: "pan", startScreen: clientPoint(event), viewport }; return; }
+    if (tool === "eraser") { event.stopPropagation(); beginErase(event.pointerId, eventWorld(event), element); return; }
+    if (tool !== "select") return;
+    event.stopPropagation(); boardRef.current?.setPointerCapture(event.pointerId);
+    if (event.shiftKey) { setSelectedIds((ids) => ids.includes(element.id) ? ids.filter((id) => id !== element.id) : [...ids, element.id]); return; }
+    const ids = selectedIds.includes(element.id) ? selectedIds : [element.id];
+    setSelectedIds(ids); setInspectorOpen(true);
+    interactionRef.current = { mode: "move", start: eventWorld(event), ids, original: history.present };
+  }, [beginErase, clientPoint, eventWorld, history.present, selectedIds, spacePressed, tool, viewport]);
 
-  const handleResizeDown = useCallback((event: React.PointerEvent<SVGCircleElement>, handle: "nw" | "ne" | "se" | "sw") => {
-    if (!selectedId) return;
-    event.stopPropagation();
-    boardRef.current?.setPointerCapture(event.pointerId);
-    interactionRef.current = { mode: "resize", start: eventWorld(event), elementId: selectedId, original: history.present, handle };
-  }, [eventWorld, history.present, selectedId]);
+  const handleResizeDown = useCallback((event: React.PointerEvent<SVGCircleElement>, handle: Handle) => {
+    if (!selected) return; event.stopPropagation(); boardRef.current?.setPointerCapture(event.pointerId);
+    interactionRef.current = { mode: "resize", start: eventWorld(event), elementId: selected.id, original: history.present, handle };
+  }, [eventWorld, history.present, selected]);
+  const handleEndpointDown = useCallback((event: React.PointerEvent<SVGCircleElement>, end: "start" | "end") => {
+    if (!selected || (selected.kind !== "line" && selected.kind !== "arrow")) return; event.stopPropagation(); boardRef.current?.setPointerCapture(event.pointerId);
+    interactionRef.current = { mode: "endpoint", elementId: selected.id, end, original: history.present };
+  }, [history.present, selected]);
 
   const handlePointerMove = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
-    const interaction = interactionRef.current;
-    if (!interaction) return;
-    if (interaction.mode === "pan") {
-      const screen = clientPoint(event);
-      updateViewport({ ...interaction.viewport, x: interaction.viewport.x + screen.x - interaction.startScreen.x, y: interaction.viewport.y + screen.y - interaction.startScreen.y });
+    const interaction = interactionRef.current; if (!interaction) return;
+    if (interaction.mode === "pan") { const screen = clientPoint(event); updateViewport({ ...interaction.viewport, x: interaction.viewport.x + screen.x - interaction.startScreen.x, y: interaction.viewport.y + screen.y - interaction.startScreen.y }); return; }
+    const world = eventWorld(event);
+    if (interaction.mode === "erase") {
+      const hit = [...interaction.original].reverse().find((element) => pointInElement(world, element, 10 / viewport.zoom));
+      if (hit && !interaction.ids.has(hit.id)) { interaction.ids.add(hit.id); setEraseIds([...interaction.ids]); }
       return;
     }
-    const world = eventWorld(event);
+    if (interaction.mode === "marquee") {
+      interaction.current = world; setMarquee({ start: interaction.start, current: world });
+      const box = normalizeBounds(interaction.start, world);
+      const hits = history.present.filter((element) => elementIntersectsBox(element, box)).map((element) => element.id);
+      setSelectedIds(interaction.append ? [...new Set([...selectedIds, ...hits])] : hits);
+      return;
+    }
     if (interaction.mode === "draw") {
       if (interaction.kind === "freehand") {
+        const native = event.nativeEvent as PointerEvent;
+        const samples = typeof native.getCoalescedEvents === "function" ? native.getCoalescedEvents() : [native];
         const points = interaction.points ?? [];
-        if (!points.length || Math.hypot(world.x - points.at(-1)!.x, world.y - points.at(-1)!.y) > 2 / viewport.zoom) points.push(world);
+        for (const sample of samples) {
+          const point = screenToWorld(clientPoint(sample), viewport);
+          const next = { ...point, ...(interaction.pointerType === "pen" ? { pressure: sample.pressure } : {}) };
+          if (!points.length || Math.hypot(next.x - points.at(-1)!.x, next.y - points.at(-1)!.y) > 0.7 / viewport.zoom) points.push(next);
+        }
         interaction.points = points;
-        if (points.length > 1) setDraft(createFreehand(points));
+        if (points.length > 1) { const element = createFreehand(points, interaction.style); element.seed = interaction.seed; setDraft(element); }
         return;
       }
-      let end = world;
-      if ((interaction.kind === "line" || interaction.kind === "arrow") && event.shiftKey) end = constrainLine(interaction.start, world);
-      const element = createElement(interaction.kind, interaction.start, end, DEFAULT_STYLE, { square: event.shiftKey });
-      setDraft(element);
-      return;
+      let end = world; if ((interaction.kind === "line" || interaction.kind === "arrow") && event.shiftKey) end = constrainLine(interaction.start, world);
+      const element = createElement(interaction.kind, interaction.start, end, interaction.style, { square: event.shiftKey }); element.seed = interaction.seed; setDraft(element); return;
     }
     if (interaction.mode === "move") {
-      const dx = world.x - interaction.start.x;
-      const dy = world.y - interaction.start.y;
-      setTransient(interaction.original.map((element) => element.id === interaction.elementId ? patchElement(element, { x: element.x + dx, y: element.y + dy } as Partial<SceneElement>) : element));
-      return;
+      const dx = world.x - interaction.start.x; const dy = world.y - interaction.start.y;
+      setTransient(interaction.original.map((element) => interaction.ids.includes(element.id) ? patchElement(element, { x: element.x + dx, y: element.y + dy } as Partial<SceneElement>) : element)); return;
+    }
+    if (interaction.mode === "endpoint") {
+      const original = interaction.original.find((element) => element.id === interaction.elementId); if (!original || (original.kind !== "line" && original.kind !== "arrow")) return;
+      let next: SceneElement;
+      if (interaction.end === "end") next = patchElement(original, { width: world.x - original.x, height: world.y - original.y } as Partial<SceneElement>);
+      else { const end = { x: original.x + original.width, y: original.y + original.height }; next = patchElement(original, { x: world.x, y: world.y, width: end.x - world.x, height: end.y - world.y } as Partial<SceneElement>); }
+      setTransient(interaction.original.map((element) => element.id === original.id ? next : element)); return;
     }
     const original = interaction.original.find((element) => element.id === interaction.elementId);
     if (!original || original.kind === "line" || original.kind === "arrow" || original.kind === "freehand") return;
     const box = elementBounds(original);
-    const opposite = {
-      nw: { x: box.x + box.width, y: box.y + box.height }, ne: { x: box.x, y: box.y + box.height },
-      se: { x: box.x, y: box.y }, sw: { x: box.x + box.width, y: box.y },
-    }[interaction.handle];
+    const opposite = { nw: { x: box.x + box.width, y: box.y + box.height }, ne: { x: box.x, y: box.y + box.height }, se: { x: box.x, y: box.y }, sw: { x: box.x + box.width, y: box.y } }[interaction.handle];
     const next = createElement(original.kind, opposite, world, original.style, { square: event.shiftKey, label: original.label, iconKey: original.kind === "icon" ? original.iconKey : undefined });
     setTransient(interaction.original.map((element) => element.id === original.id ? { ...next, id: original.id, seed: original.seed } as SceneElement : element));
-  }, [clientPoint, eventWorld, updateViewport, viewport.zoom]);
+  }, [clientPoint, eventWorld, history.present, selectedIds, updateViewport, viewport]);
 
   const handlePointerUp = useCallback(() => {
-    const interaction = interactionRef.current;
-    if (!interaction) return;
-    if (interaction.mode === "draw" && draft) {
-      if (Math.abs(draft.width) > 2 || Math.abs(draft.height) > 2 || draft.kind === "freehand") {
-        commit([...history.present, draft]);
-        setSelectedId(draft.id);
-        setInspectorOpen(true);
-      }
-      setDraft(null);
-      if (tool !== "freehand") setTool("select");
-    } else if ((interaction.mode === "move" || interaction.mode === "resize") && transient) commit(transient);
-    interactionRef.current = null;
-  }, [commit, draft, history.present, tool, transient]);
+    const interaction = interactionRef.current; if (!interaction) return;
+    if (interaction.mode === "draw") {
+      let finished = draft;
+      if (interaction.kind === "freehand" && !finished && interaction.points?.length) { finished = createFreehand([...interaction.points, { ...interaction.points[0], x: interaction.points[0].x + 0.01 }], interaction.style); finished.seed = interaction.seed; }
+      if (finished && (Math.abs(finished.width) > 2 || Math.abs(finished.height) > 2 || finished.kind === "freehand")) { commit([...history.present, finished]); setSelectedIds([finished.id]); setInspectorOpen(true); }
+      setDraft(null); if (interaction.kind !== "freehand" && !toolLocked) setTool("select");
+    } else if (["move", "resize", "endpoint"].includes(interaction.mode) && transient) commit(transient);
+    else if (interaction.mode === "erase" && interaction.ids.size) { commit(interaction.original.filter((element) => !interaction.ids.has(element.id))); setSelectedIds((ids) => ids.filter((id) => !interaction.ids.has(id))); }
+    setMarquee(null); setEraseIds([]); interactionRef.current = null;
+  }, [commit, draft, history.present, toolLocked, transient]);
 
-  const editElement = useCallback((element: SceneElement) => {
-    if (["line", "arrow", "freehand"].includes(element.kind)) return;
-    setTextEditor({ id: element.id, value: element.label ?? "" });
-    setSelectedId(element.id);
-  }, []);
-
+  const editElement = useCallback((element: SceneElement) => { if (["line", "arrow", "freehand"].includes(element.kind)) return; setTextEditor({ id: element.id, value: element.label ?? "" }); setSelectedIds([element.id]); }, []);
   const finishText = useCallback(() => {
     if (!textEditor) return;
-    const next = history.present.map((element) => element.id === textEditor.id ? patchElement(element, { label: textEditor.value } as Partial<SceneElement>) : element);
-    commit(next);
+    const value = textEditor.value.trimEnd();
+    if (!value && textEditor.isNew) { commit(history.present.filter((element) => element.id !== textEditor.id)); setSelectedIds([]); }
+    else commit(history.present.map((element) => element.id === textEditor.id ? patchElement(element, { label: value } as Partial<SceneElement>) : element));
     setTextEditor(null);
   }, [commit, history.present, textEditor]);
 
-  const deleteSelected = useCallback(() => {
-    if (!selectedId) return;
-    commit(history.present.filter((element) => element.id !== selectedId));
-    setSelectedId(null);
-  }, [commit, history.present, selectedId]);
-  const duplicateSelected = useCallback(() => {
-    const element = history.present.find((item) => item.id === selectedId);
-    if (!element) return;
-    const [clone] = cloneElements([element]);
-    commit([...history.present, clone]);
-    setSelectedId(clone.id);
-  }, [commit, history.present, selectedId]);
+  const deleteSelected = useCallback(() => { if (!selectedIds.length) return; commit(history.present.filter((element) => !selectedIds.includes(element.id))); setSelectedIds([]); }, [commit, history.present, selectedIds]);
+  const duplicateSelected = useCallback(() => { const items = history.present.filter((element) => selectedIds.includes(element.id)); if (!items.length) return; const clones = cloneElements(items); commit([...history.present, ...clones]); setSelectedIds(clones.map((element) => element.id)); }, [commit, history.present, selectedIds]);
 
   const insertLibrary = useCallback((item: LibraryItem) => {
     const center = screenToWorld({ x: boardSize.width / 2, y: boardSize.height / 2 }, viewport);
-    const kind = item.key === "decision" ? "diamond" : item.key === "process" ? "rectangle" : "icon";
-    const element = createElement(kind, { x: center.x - 80, y: center.y - 55 }, { x: center.x + 80, y: center.y + 55 }, { ...DEFAULT_STYLE, fill: item.fill, roughness: .7 }, { label: item.label, iconKey: item.key });
-    commit([...history.present, element]);
-    setSelectedId(element.id);
-    setLibraryOpen(false);
-    setInspectorOpen(true);
-    setTool("select");
+    const next = libraryPreset(item.key, center, item.fill);
+    commit([...history.present, ...next]); setSelectedIds(next.map((element) => element.id)); setLibraryOpen(false); setInspectorOpen(true); setTool("select");
   }, [boardSize, commit, history.present, viewport]);
-
   const addTemplate = useCallback((template: "system" | "product") => {
     const center = screenToWorld({ x: boardSize.width / 2, y: boardSize.height / 2 }, viewport);
     const next = template === "system" ? systemFlowTemplate({ x: center.x - 335, y: center.y - 50 }) : productMapTemplate({ x: center.x - 330, y: center.y - 200 });
-    commit([...history.present, ...next]);
-    setSelectedId(next[0]?.id ?? null);
-    window.requestAnimationFrame(() => updateViewport(fitViewport(next, boardSize)));
+    commit([...history.present, ...next]); setSelectedIds(next.map((element) => element.id)); window.requestAnimationFrame(() => updateViewport(fitViewport(next, boardSize)));
   }, [boardSize, commit, history.present, updateViewport, viewport]);
 
-  const updateSelectedStyle = useCallback((style: Partial<ElementStyle>) => {
-    if (!selectedId) return;
-    commit(history.present.map((element) => element.id === selectedId ? patchElement(element, { style: { ...element.style, ...style } } as Partial<SceneElement>) : element));
-  }, [commit, history.present, selectedId]);
-  const updateSelectedLabel = useCallback((label: string) => {
-    if (!selectedId) return;
-    commit(history.present.map((element) => element.id === selectedId ? patchElement(element, { label } as Partial<SceneElement>) : element));
-  }, [commit, history.present, selectedId]);
+  const updateStyle = useCallback((patch: Partial<ElementStyle>) => {
+    if (selectedIds.length) commit(history.present.map((element) => selectedIds.includes(element.id) ? patchElement(element, { style: { ...element.style, ...patch } } as Partial<SceneElement>) : element));
+    else setCurrentStyle((style) => ({ ...style, ...patch }));
+  }, [commit, history.present, selectedIds]);
+  const updateSelectedLabel = useCallback((label: string) => { if (!selected) return; setHistory((current) => ({ ...current, present: current.present.map((element) => element.id === selected.id ? patchElement(element, { label } as Partial<SceneElement>) : element) })); setSaved(false); }, [selected]);
   const arrange = useCallback((action: "duplicate" | "delete" | "forward" | "backward") => {
-    if (action === "duplicate") return duplicateSelected();
-    if (action === "delete") return deleteSelected();
-    const index = history.present.findIndex((element) => element.id === selectedId);
-    if (index < 0) return;
-    const target = action === "forward" ? Math.min(history.present.length - 1, index + 1) : Math.max(0, index - 1);
-    if (target === index) return;
-    const next = [...history.present];
-    [next[index], next[target]] = [next[target], next[index]];
-    commit(next);
-  }, [commit, deleteSelected, duplicateSelected, history.present, selectedId]);
+    if (action === "duplicate") return duplicateSelected(); if (action === "delete") return deleteSelected(); if (!selectedIds.length) return;
+    const chosen = history.present.filter((element) => selectedIds.includes(element.id)); const rest = history.present.filter((element) => !selectedIds.includes(element.id));
+    commit(action === "forward" ? [...rest, ...chosen] : [...chosen, ...rest]);
+  }, [commit, deleteSelected, duplicateSelected, history.present, selectedIds]);
 
-  const fit = useCallback(() => {
-    updateViewport(fitViewport(history.present, boardSize));
-  }, [boardSize, history.present, updateViewport]);
-  const setZoom = useCallback((zoom: number) => {
-    updateViewport((current) => zoomAt(current, { x: boardSize.width / 2, y: boardSize.height / 2 }, zoom));
-  }, [boardSize, updateViewport]);
-
-  const exportJson = useCallback(() => {
-    const doc: SceneDocument = { version: 2, title, elements: history.present, viewport, updatedAt: new Date().toISOString() };
-    downloadBlob(`${cleanFileName(title)}.justdraw.json`, new Blob([JSON.stringify(doc, null, 2)], { type: "application/json" }));
-    setExportOpen(false);
-  }, [history.present, title, viewport]);
+  const fit = useCallback(() => updateViewport(fitViewport(history.present, boardSize)), [boardSize, history.present, updateViewport]);
+  const setZoom = useCallback((zoom: number) => updateViewport((current) => zoomAt(current, { x: boardSize.width / 2, y: boardSize.height / 2 }, zoom)), [boardSize, updateViewport]);
+  const exportJson = useCallback(() => { const doc: SceneDocument = { version: 2, title, elements: history.present, viewport, updatedAt: new Date().toISOString() }; downloadBlob(`${cleanFileName(title)}.justdraw.json`, new Blob([JSON.stringify(doc, null, 2)], { type: "application/json" })); setExportOpen(false); }, [history.present, title, viewport]);
   const createExportSvg = useCallback(() => {
-    if (!svgRef.current) return null;
-    const clone = svgRef.current.cloneNode(true) as SVGSVGElement;
-    clone.querySelectorAll(".editor-overlay").forEach((node) => node.remove());
-    const boxes = history.present.map(elementBounds);
-    const minX = Math.min(...boxes.map((b) => b.x), 0) - 40;
-    const minY = Math.min(...boxes.map((b) => b.y), 0) - 40;
-    const maxX = Math.max(...boxes.map((b) => b.x + b.width), 800) + 40;
-    const maxY = Math.max(...boxes.map((b) => b.y + b.height), 600) + 40;
-    clone.setAttribute("viewBox", `${minX} ${minY} ${maxX - minX} ${maxY - minY}`);
-    clone.setAttribute("width", String(maxX - minX));
-    clone.setAttribute("height", String(maxY - minY));
-    clone.querySelector("[data-camera]")?.setAttribute("transform", "");
-    clone.setAttribute("xmlns", "http://www.w3.org/2000/svg");
+    if (!svgRef.current) return null; const clone = svgRef.current.cloneNode(true) as SVGSVGElement; clone.querySelectorAll(".editor-overlay").forEach((node) => node.remove());
+    const boxes = history.present.map(elementBounds); const minX = Math.min(...boxes.map((b) => b.x), 0) - 40; const minY = Math.min(...boxes.map((b) => b.y), 0) - 40; const maxX = Math.max(...boxes.map((b) => b.x + b.width), 800) + 40; const maxY = Math.max(...boxes.map((b) => b.y + b.height), 600) + 40;
+    clone.setAttribute("viewBox", `${minX} ${minY} ${maxX - minX} ${maxY - minY}`); clone.setAttribute("width", String(maxX - minX)); clone.setAttribute("height", String(maxY - minY)); clone.querySelector("[data-camera]")?.setAttribute("transform", ""); clone.setAttribute("xmlns", "http://www.w3.org/2000/svg");
     return new XMLSerializer().serializeToString(clone);
   }, [history.present]);
-  const exportSvg = useCallback(() => {
-    const source = createExportSvg();
-    if (source) downloadBlob(`${cleanFileName(title)}.svg`, new Blob([source], { type: "image/svg+xml" }));
-    setExportOpen(false);
-  }, [createExportSvg, title]);
-  const exportPng = useCallback(() => {
-    const source = createExportSvg();
-    if (!source) return;
-    const image = new Image();
-    const url = URL.createObjectURL(new Blob([source], { type: "image/svg+xml" }));
-    image.onload = () => {
-      const scale = 2;
-      const canvas = document.createElement("canvas");
-      canvas.width = image.width * scale;
-      canvas.height = image.height * scale;
-      const context = canvas.getContext("2d");
-      if (!context) return;
-      context.fillStyle = "#f7f5ef";
-      context.fillRect(0, 0, canvas.width, canvas.height);
-      context.drawImage(image, 0, 0, canvas.width, canvas.height);
-      canvas.toBlob((blob) => blob && downloadBlob(`${cleanFileName(title)}@2x.png`, blob), "image/png");
-      URL.revokeObjectURL(url);
-    };
-    image.src = url;
-    setExportOpen(false);
-  }, [createExportSvg, title]);
-
-  const importJson = useCallback(async (event: React.ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
-    if (!file) return;
-    const parsed = parseDocument(await file.text());
-    if (!parsed) { window.alert("This file is not a valid JustDraw document."); return; }
-    setTitle(parsed.title);
-    setHistory(createHistory(parsed.elements));
-    setViewport(parsed.viewport);
-    setSelectedId(null);
-    setSaved(false);
-    event.target.value = "";
-  }, []);
+  const exportSvg = useCallback(() => { const source = createExportSvg(); if (source) downloadBlob(`${cleanFileName(title)}.svg`, new Blob([source], { type: "image/svg+xml" })); setExportOpen(false); }, [createExportSvg, title]);
+  const exportPng = useCallback(() => { const source = createExportSvg(); if (!source) return; const image = new Image(); const url = URL.createObjectURL(new Blob([source], { type: "image/svg+xml" })); image.onload = () => { const scale = 2; const canvas = document.createElement("canvas"); canvas.width = image.width * scale; canvas.height = image.height * scale; const context = canvas.getContext("2d"); if (!context) return; context.fillStyle = "#faf9f6"; context.fillRect(0, 0, canvas.width, canvas.height); context.drawImage(image, 0, 0, canvas.width, canvas.height); canvas.toBlob((blob) => blob && downloadBlob(`${cleanFileName(title)}@2x.png`, blob), "image/png"); URL.revokeObjectURL(url); }; image.src = url; setExportOpen(false); }, [createExportSvg, title]);
+  const importJson = useCallback(async (event: React.ChangeEvent<HTMLInputElement>) => { const file = event.target.files?.[0]; if (!file) return; const parsed = parseDocument(await file.text()); if (!parsed) { window.alert("This file is not a valid JustDraw document."); return; } setTitle(parsed.title); setHistory(createHistory(parsed.elements)); setViewport(parsed.viewport); setSelectedIds([]); setSaved(false); event.target.value = ""; }, []);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (isFormTarget(event.target)) return;
-      const mod = event.metaKey || event.ctrlKey;
+      if (isFormTarget(event.target)) return; const mod = event.metaKey || event.ctrlKey;
       if (event.code === "Space") { event.preventDefault(); setSpacePressed(true); return; }
+      if (event.key === "Escape") { setDraft(null); setMarquee(null); setEraseIds([]); interactionRef.current = null; if (textEditor?.isNew) { commit(history.present.filter((element) => element.id !== textEditor.id)); setTextEditor(null); } else if (textEditor) setTextEditor(null); else if (libraryOpen || inspectorOpen || menuOpen || mobileToolsOpen || exportOpen || helpOpen) { setLibraryOpen(false); setInspectorOpen(false); setMenuOpen(false); setMobileToolsOpen(false); setExportOpen(false); setHelpOpen(false); } else setSelectedIds([]); return; }
       if (mod && event.key.toLowerCase() === "z") { event.preventDefault(); if (event.shiftKey) redo(); else undo(); return; }
       if (mod && event.key.toLowerCase() === "y") { event.preventDefault(); redo(); return; }
-      if (mod && event.key.toLowerCase() === "c") { const item = history.present.find((element) => element.id === selectedId); if (item) clipboardRef.current = cloneElements([item], 0, 0); return; }
-      if (mod && event.key.toLowerCase() === "v") { event.preventDefault(); if (clipboardRef.current.length) { const clones = cloneElements(clipboardRef.current); commit([...history.present, ...clones]); setSelectedId(clones.at(-1)?.id ?? null); } return; }
+      if (mod && event.key.toLowerCase() === "c") { const items = history.present.filter((element) => selectedIds.includes(element.id)); if (items.length) clipboardRef.current = cloneElements(items, 0, 0); return; }
+      if (mod && event.key.toLowerCase() === "v") { event.preventDefault(); if (clipboardRef.current.length) { const clones = cloneElements(clipboardRef.current); commit([...history.present, ...clones]); setSelectedIds(clones.map((item) => item.id)); } return; }
       if (mod && event.key.toLowerCase() === "d") { event.preventDefault(); duplicateSelected(); return; }
-      if (mod && event.key.toLowerCase() === "a") { event.preventDefault(); if (history.present.length) setSelectedId(history.present.at(-1)!.id); return; }
+      if (mod && event.key.toLowerCase() === "a") { event.preventDefault(); setSelectedIds(history.present.map((element) => element.id)); return; }
       if (event.key === "Delete" || event.key === "Backspace") { event.preventDefault(); deleteSelected(); return; }
-      if (event.key === "+" || event.key === "=") { setZoom(viewport.zoom + .1); return; }
-      if (event.key === "-") { setZoom(viewport.zoom - .1); return; }
-      if (event.key === "0") { fit(); return; }
-      const map: Record<string, Tool> = { v: "select", "1": "select", h: "hand", r: "rectangle", o: "ellipse", d: "diamond", a: "arrow", l: "line", p: "freehand", t: "text", n: "note" };
-      const next = map[event.key.toLowerCase()];
-      if (next) { setTool(next); setLibraryOpen(false); }
-      if (event.key === "?") setHelpOpen(true);
+      if (event.key.startsWith("Arrow") && selectedIds.length) { event.preventDefault(); const amount = event.shiftKey ? 10 : 1; const dx = event.key === "ArrowLeft" ? -amount : event.key === "ArrowRight" ? amount : 0; const dy = event.key === "ArrowUp" ? -amount : event.key === "ArrowDown" ? amount : 0; commit(history.present.map((element) => selectedIds.includes(element.id) ? patchElement(element, { x: element.x + dx, y: element.y + dy } as Partial<SceneElement>) : element)); return; }
+      if (event.key === "+" || event.key === "=") { setZoom(viewport.zoom + .1); return; } if (event.key === "-") { setZoom(viewport.zoom - .1); return; } if (event.key === "0") { fit(); return; }
+      if (event.key.toLowerCase() === "q") { setToolLocked((value) => !value); return; }
+      const map: Record<string, Tool> = { v: "select", "1": "select", h: "hand", r: "rectangle", o: "ellipse", d: "diamond", a: "arrow", l: "line", p: "freehand", t: "text", n: "note", e: "eraser" };
+      const next = map[event.key.toLowerCase()]; if (next) chooseTool(next); if (event.key === "?") setHelpOpen(true);
     };
     const onKeyUp = (event: KeyboardEvent) => { if (event.code === "Space") setSpacePressed(false); };
-    window.addEventListener("keydown", onKeyDown);
-    window.addEventListener("keyup", onKeyUp);
-    return () => { window.removeEventListener("keydown", onKeyDown); window.removeEventListener("keyup", onKeyUp); };
-  }, [commit, deleteSelected, duplicateSelected, fit, history.present, redo, selectedId, setZoom, undo, viewport.zoom]);
+    window.addEventListener("keydown", onKeyDown); window.addEventListener("keyup", onKeyUp); return () => { window.removeEventListener("keydown", onKeyDown); window.removeEventListener("keyup", onKeyUp); };
+  }, [chooseTool, commit, deleteSelected, duplicateSelected, exportOpen, fit, helpOpen, history.present, inspectorOpen, libraryOpen, menuOpen, mobileToolsOpen, redo, selectedIds, setZoom, textEditor, undo, viewport.zoom]);
 
-  const textPosition = useMemo(() => {
-    const element = elements.find((item) => item.id === textEditor?.id);
-    if (!element) return null;
-    return { left: element.x * viewport.zoom + viewport.x, top: element.y * viewport.zoom + viewport.y, width: Math.max(120, Math.abs(element.width) * viewport.zoom), height: Math.max(42, Math.abs(element.height) * viewport.zoom), fontSize: element.style.fontSize * viewport.zoom, textAlign: element.style.textAlign };
-  }, [elements, textEditor?.id, viewport]);
+  const textPosition = useMemo(() => { const element = elements.find((item) => item.id === textEditor?.id); if (!element) return null; return { left: element.x * viewport.zoom + viewport.x, top: element.y * viewport.zoom + viewport.y, width: Math.max(120, Math.abs(element.width) * viewport.zoom), height: Math.max(42, Math.abs(element.height) * viewport.zoom), fontSize: element.style.fontSize * viewport.zoom, textAlign: element.style.textAlign, fontFamily: element.style.fontFamily === "hand" ? "var(--font-hand), cursive" : element.style.fontFamily === "mono" ? "var(--font-geist-mono), monospace" : "var(--font-geist-sans), sans-serif" }; }, [elements, textEditor?.id, viewport]);
+  const marqueeBox = marquee ? normalizeBounds(marquee.start, marquee.current) : null;
 
   return (
-    <main className={`editor-shell tool-${tool}${spacePressed ? " is-panning" : ""}`}>
-      <header className="topbar">
-        <div className="brand-lockup"><div className="brand-mark"><Pencil size={17}/></div><span>justdraw</span></div>
-        <div className="title-cluster"><input value={title} onChange={(event) => { setTitle(event.target.value); setSaved(false); }} aria-label="Document title"/><span className={`save-status${saved ? " is-saved" : ""}`} aria-live="polite"><span/>{saved ? "Saved locally" : "Saving…"}</span></div>
-        <div className="top-actions"><div className="undo-group"><button className="icon-button" disabled={!history.past.length} onClick={undo} aria-label="Undo" title="Undo (⌘Z)"><Undo2 size={17}/></button><button className="icon-button" disabled={!history.future.length} onClick={redo} aria-label="Redo" title="Redo (⇧⌘Z)"><Redo2 size={17}/></button></div><div className="menu-wrap"><button className="export-button" onClick={() => setExportOpen((open) => !open)}><Download size={15}/><span>Export</span></button>{exportOpen && <div className="popover export-popover"><button onClick={exportPng}><ImageDown size={16}/><span><b>PNG image</b><small>High-resolution · 2×</small></span></button><button onClick={exportSvg}><ArrowDownToLine size={16}/><span><b>SVG vector</b><small>Editable and scalable</small></span></button><button onClick={exportJson}><FileJson size={16}/><span><b>JustDraw file</b><small>Keep editing later</small></span></button></div>}</div><div className="menu-wrap"><button className="icon-button" onClick={() => setMenuOpen((open) => !open)} aria-label="Board menu"><Menu size={18}/></button>{menuOpen && <div className="popover board-menu"><button onClick={() => importRef.current?.click()}><Upload size={16}/>Import document</button><button onClick={() => { if (history.present.length && window.confirm("Clear every element? You can undo this action.")) { commit([]); setSelectedId(null); } setMenuOpen(false); }}><Trash2 size={16}/>Clear board</button><hr/><button onClick={() => { setHelpOpen(true); setMenuOpen(false); }}><HelpCircle size={16}/>Shortcuts & help</button></div>}</div></div>
-      </header>
+    <main className={`editor-shell tool-${tool}${spacePressed ? " is-panning" : ""}${showDots ? " show-dots" : ""}`}>
+      <div className="floating-island board-identity">
+        <div className="brand-mark"><Pencil size={16}/></div>
+        <button className="icon-button" onClick={() => setMenuOpen((open) => !open)} aria-label="Board menu" title="Board menu"><Menu size={17}/></button>
+        <div className="title-cluster"><input value={title} onChange={(event) => { setTitle(event.target.value); setSaved(false); }} aria-label="Document title"/><span className={`save-status${saved ? " is-saved" : ""}`} aria-live="polite">{saved ? <Check size={11}/> : <span/>}{saved ? "Saved" : "Saving"}</span></div>
+        {menuOpen && <div className="popover board-menu"><div className="menu-brand">JustDraw <small>local sketchbook</small></div><button onClick={() => importRef.current?.click()}><Upload size={16}/>Import document</button><button onClick={() => { if (history.present.length && window.confirm("Clear every element? You can undo this action.")) { commit([]); setSelectedIds([]); } setMenuOpen(false); }}><Trash2 size={16}/>Clear board</button><hr/><button onClick={() => { setShowDots((value) => !value); setMenuOpen(false); }}><Grid2X2 size={16}/>{showDots ? "Hide dot grid" : "Show dot grid"}</button><button onClick={() => { setHelpOpen(true); setMenuOpen(false); }}><HelpCircle size={16}/>Shortcuts & help</button></div>}
+      </div>
+
+      <nav className="floating-island tool-island" aria-label="Drawing tools">
+        {TOOLS.map(({ id, label, shortcut, group, icon: Icon }, index) => <div key={id} className={`tool-slot group-${group}${index > 0 && TOOLS[index - 1].group !== group ? " group-start" : ""}`} data-tool={id}><button className={tool === id || (id === "library" && libraryOpen) ? "is-active" : ""} onClick={() => chooseTool(id)} aria-label={`${label}${shortcut ? ` (${shortcut})` : ""}`} title={`${label}${shortcut ? ` · ${shortcut}` : ""}`}><Icon size={18} strokeWidth={1.85}/><span className="tool-label">{MOBILE_TOOL_LABELS[id] ?? label}</span>{shortcut && <kbd>{shortcut}</kbd>}</button></div>)}
+        <div className="tool-slot tool-lock"><button className={toolLocked ? "is-active" : ""} onClick={() => setToolLocked((value) => !value)} aria-label={toolLocked ? "Unlock active tool (Q)" : "Lock active tool (Q)"} title={toolLocked ? "Keep tool active · Q" : "Lock tool · Q"}>{toolLocked ? <Lock size={16}/> : <Unlock size={16}/>}<kbd>Q</kbd></button></div>
+        <div className="tool-slot mobile-more"><button className={mobileToolsOpen ? "is-active" : ""} onClick={() => setMobileToolsOpen((open) => !open)} aria-label="More tools" aria-expanded={mobileToolsOpen}><MoreHorizontal size={20}/><span className="tool-label">More</span></button></div>
+      </nav>
+
+      {mobileToolsOpen && <div className="floating-island mobile-tool-menu" aria-label="More drawing tools">
+        {TOOLS.filter(({ id }) => !["select", "rectangle", "arrow", "freehand", "eraser"].includes(id)).map(({ id, label, icon: Icon }) => <button key={id} className={tool === id ? "is-active" : ""} onClick={() => chooseTool(id)}><Icon size={18}/><span>{label}</span></button>)}
+      </div>}
+
+      <div className="floating-island top-actions"><div className="undo-group"><button className="icon-button" disabled={!history.past.length} onClick={undo} aria-label="Undo" title="Undo (⌘Z)"><Undo2 size={17}/></button><button className="icon-button" disabled={!history.future.length} onClick={redo} aria-label="Redo" title="Redo (⇧⌘Z)"><Redo2 size={17}/></button></div><div className="menu-wrap"><button className="export-button" onClick={() => setExportOpen((open) => !open)}><Download size={15}/><span>Export</span></button>{exportOpen && <div className="popover export-popover"><button onClick={exportPng}><ImageDown size={16}/><span><b>PNG image</b><small>High-resolution · 2×</small></span></button><button onClick={exportSvg}><ArrowDownToLine size={16}/><span><b>SVG vector</b><small>Editable and scalable</small></span></button><button onClick={exportJson}><FileJson size={16}/><span><b>JustDraw file</b><small>Keep editing later</small></span></button></div>}</div></div>
 
       <div className="workspace">
-        <nav className="tool-rail" aria-label="Drawing tools">{TOOLS.map(({ id, label, shortcut, icon: Icon }) => <button key={id} className={tool === id || (id === "library" && libraryOpen) ? "is-active" : ""} onClick={() => { if (id === "library") { setLibraryOpen((open) => !open); setTool("library"); } else { setTool(id); setLibraryOpen(false); } }} aria-label={`${label}${shortcut ? ` (${shortcut})` : ""}`} title={`${label}${shortcut ? `  ${shortcut}` : ""}`}><Icon size={19} strokeWidth={1.8}/>{shortcut && <kbd>{shortcut}</kbd>}</button>)}</nav>
         <LibraryPanel open={libraryOpen} onClose={() => { setLibraryOpen(false); setTool("select"); }} onInsert={insertLibrary}/>
-        <div
-          ref={boardRef}
-          className="board"
-          onPointerDown={handleBoardPointerDown}
-          onPointerMove={handlePointerMove}
-          onPointerUp={handlePointerUp}
-          onPointerCancel={handlePointerUp}
-          onWheel={(event) => { event.preventDefault(); const screen = clientPoint(event); if (event.shiftKey) updateViewport((current) => ({ ...current, x: current.x - event.deltaY - event.deltaX })); else updateViewport((current) => zoomAt(current, screen, current.zoom * Math.exp(-event.deltaY * (event.ctrlKey || event.metaKey ? .004 : .0015)))); }}
-          style={{ backgroundPosition: `${viewport.x}px ${viewport.y}px`, backgroundSize: `${24 * viewport.zoom}px ${24 * viewport.zoom}px` }}
-        >
+        <div ref={boardRef} className="board" onPointerDown={handleBoardPointerDown} onPointerMove={handlePointerMove} onPointerUp={handlePointerUp} onPointerCancel={handlePointerUp} onWheel={(event) => { event.preventDefault(); const screen = clientPoint(event); if (event.shiftKey) updateViewport((current) => ({ ...current, x: current.x - event.deltaY - event.deltaX })); else updateViewport((current) => zoomAt(current, screen, current.zoom * Math.exp(-event.deltaY * (event.ctrlKey || event.metaKey ? .004 : .0015)))); }} style={{ backgroundPosition: `${viewport.x}px ${viewport.y}px`, backgroundSize: `${24 * viewport.zoom}px ${24 * viewport.zoom}px` }}>
           <svg ref={svgRef} className="scene" width="100%" height="100%" data-export role="img" aria-label={`${title} drawing canvas`}>
-            <defs><marker id="arrowhead" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto" markerUnits="strokeWidth"><path d="M0,0 L0,6 L9,3 z" fill="context-stroke"/></marker></defs>
             <g data-camera transform={`translate(${viewport.x} ${viewport.y}) scale(${viewport.zoom})`}>
-              {elements.map((element) => <SceneElementView key={element.id} element={element} selected={element.id === selectedId} onPointerDown={handleElementPointerDown} onDoubleClick={editElement}/>)}
-              {draft && <SceneElementView element={draft} selected={false} onPointerDown={() => undefined} onDoubleClick={() => undefined}/>} 
-              {selected && tool === "select" && <SelectionBox element={selected} onHandleDown={handleResizeDown}/>} 
+              {elements.map((element) => <SceneElementView key={element.id} element={element} selected={selectedIds.includes(element.id)} erasing={eraseIds.includes(element.id)} onPointerDown={handleElementPointerDown} onDoubleClick={editElement}/>)}
+              {draft && <SceneElementView element={draft} selected={false} erasing={false} onPointerDown={() => undefined} onDoubleClick={() => undefined}/>}
+              {selectedElements.length > 0 && tool === "select" && <SelectionOverlay elements={selectedElements} single={selected} onHandleDown={handleResizeDown} onEndpointDown={handleEndpointDown}/>}
+              {marqueeBox && <rect className="editor-overlay marquee" x={marqueeBox.x} y={marqueeBox.y} width={marqueeBox.width} height={marqueeBox.height} vectorEffect="non-scaling-stroke"/>}
             </g>
           </svg>
-          {ready && !elements.length && <div className="empty-state"><div className="empty-kicker"><span/>Blank canvas</div><h1>What are we sketching?</h1><p>Draw freely, or begin with an editable structure.</p><div className="starter-actions"><button onClick={() => setTool("freehand")}><Pencil size={17}/><span><b>Start drawing</b><small>Freehand pencil</small></span></button><button onClick={() => addTemplate("system")}><Waypoints size={17}/><span><b>System flow</b><small>Client → API → Data</small></span></button><button onClick={() => addTemplate("product")}><StickyNote size={17}/><span><b>Product map</b><small>Plan around a goal</small></span></button></div></div>}
-          {textEditor && textPosition && <textarea autoFocus className="text-editor" style={textPosition} value={textEditor.value} onChange={(event) => setTextEditor({ ...textEditor, value: event.target.value })} onBlur={finishText} onKeyDown={(event) => { if ((event.metaKey || event.ctrlKey) && event.key === "Enter") finishText(); if (event.key === "Escape") setTextEditor(null); }} placeholder="Type something…"/>}
+          {ready && !elements.length && <div className="empty-state"><div className="empty-kicker"><span/>Blank canvas</div><h1>Make the idea visible.</h1><p>Draw from scratch or lay down an editable starting structure.</p><div className="starter-actions"><button onClick={() => chooseTool("freehand")}><Pencil size={17}/><span><b>Start sketching</b><small>Pressure-aware pencil</small></span></button><button onClick={() => addTemplate("system")}><Waypoints size={17}/><span><b>System flow</b><small>Client → API → Data</small></span></button><button onClick={() => addTemplate("product")}><StickyNote size={17}/><span><b>Product map</b><small>Frame a product idea</small></span></button></div></div>}
+          {textEditor && textPosition && <textarea autoFocus className="text-editor" style={textPosition} value={textEditor.value} onChange={(event) => setTextEditor({ ...textEditor, value: event.target.value })} onBlur={finishText} onKeyDown={(event) => { if ((event.metaKey || event.ctrlKey) && event.key === "Enter") finishText(); if (event.key === "Escape") { event.preventDefault(); if (textEditor.isNew) { commit(history.present.filter((element) => element.id !== textEditor.id)); setSelectedIds([]); } setTextEditor(null); } }} placeholder="Type something…"/>}
+          {selectedElements.length > 0 && tool === "select" && <div className="selection-actions"><span>{selectedElements.length === 1 ? selected?.kind : `${selectedElements.length} items`}</span><button onClick={duplicateSelected} title="Duplicate (⌘D)"><Copy size={14}/></button><button onClick={deleteSelected} title="Delete"><Trash2 size={14}/></button></div>}
           <div className="zoom-controls"><button onClick={() => setZoom(viewport.zoom - .1)} aria-label="Zoom out"><Minus size={16}/></button><button className="zoom-value" onClick={() => setZoom(1)}>{Math.round(viewport.zoom * 100)}%</button><button onClick={() => setZoom(viewport.zoom + .1)} aria-label="Zoom in"><Plus size={16}/></button><span/><button onClick={fit} aria-label="Fit to content" title="Fit to content (0)"><Focus size={16}/></button></div>
-          <button className="help-hint" onClick={() => setHelpOpen(true)}><span><kbd>Space</kbd> pan</span><span><kbd>?</kbd> shortcuts</span></button>
-          <button className="mobile-properties" onClick={() => setInspectorOpen(true)} aria-label="Open properties"><Save size={17}/></button>
+          <div className="canvas-actions"><button className={showDots ? "active" : ""} onClick={() => setShowDots((value) => !value)} aria-label="Toggle dot grid" title="Toggle canvas dots"><Grid2X2 size={15}/></button><button onClick={() => setHelpOpen(true)} aria-label="Keyboard shortcuts" title="Shortcuts (?)"><HelpCircle size={15}/></button></div>
+          <button className="mobile-properties" onClick={() => setInspectorOpen(true)} aria-label="Open styles"><SlidersHorizontal size={17}/></button>
         </div>
-        <Inspector element={selected} open={inspectorOpen} onClose={() => setInspectorOpen(false)} onStyle={updateSelectedStyle} onLabel={updateSelectedLabel} onAction={arrange}/>
+        <Inspector element={selected} selectionCount={selectedElements.length} style={inspectorStyle} visible={stylePanelVisible} open={inspectorOpen} onClose={() => setInspectorOpen(false)} onStyle={updateStyle} onLabel={updateSelectedLabel} onAction={arrange}/>
       </div>
       <input ref={importRef} hidden type="file" accept=".json,.justdraw.json,application/json" onChange={importJson}/>
       {(libraryOpen || inspectorOpen) && <button className="drawer-scrim" onClick={() => { setLibraryOpen(false); setInspectorOpen(false); }} aria-label="Close panel"/>}
-      {helpOpen && <div className="modal-backdrop" role="presentation" onMouseDown={() => setHelpOpen(false)}><section className="help-dialog" role="dialog" aria-modal="true" aria-labelledby="help-title" onMouseDown={(event) => event.stopPropagation()}><header><div><span className="eyebrow">QUICK GUIDE</span><h2 id="help-title">Move at the speed of thought.</h2></div><button className="icon-button" onClick={() => setHelpOpen(false)} aria-label="Close help"><X size={18}/></button></header><div className="help-grid"><div><h3>Tools</h3>{[["V / 1","Select"],["H","Hand / pan"],["R O D","Basic shapes"],["A / L","Arrow / line"],["P","Pencil"],["T / N","Text / note"]].map(([keys,label]) => <p key={label}><kbd>{keys}</kbd><span>{label}</span></p>)}</div><div><h3>Workflow</h3>{[["⌘ Z","Undo"],["⇧ ⌘ Z","Redo"],["⌘ D","Duplicate"],["⌘ C / V","Copy / paste"],["Delete","Remove"],["0","Fit content"]].map(([keys,label]) => <p key={label}><kbd>{keys}</kbd><span>{label}</span></p>)}</div></div><footer><RotateCcw size={15}/><span>Your board saves locally in this browser.</span></footer></section></div>}
+      {helpOpen && <div className="modal-backdrop" role="presentation" onMouseDown={() => setHelpOpen(false)}><section className="help-dialog" role="dialog" aria-modal="true" aria-labelledby="help-title" onMouseDown={(event) => event.stopPropagation()}><header><div><span className="eyebrow">QUICK GUIDE</span><h2 id="help-title">Move at the speed of thought.</h2></div><button className="icon-button" onClick={() => setHelpOpen(false)} aria-label="Close help"><X size={18}/></button></header><div className="help-grid"><div><h3>Tools</h3>{[["V / H","Select / pan"],["R O D","Basic shapes"],["A / L","Arrow / line"],["P","Pencil"],["E","Drag eraser"],["Q","Lock active tool"]].map(([keys,label]) => <p key={label}><kbd>{keys}</kbd><span>{label}</span></p>)}</div><div><h3>Workflow</h3>{[["⌘ Z","Undo"],["⇧ ⌘ Z","Redo"],["⌘ A","Select all"],["⌘ D","Duplicate"],["↑ ↓ ← →","Nudge"],["0","Fit content"]].map(([keys,label]) => <p key={label}><kbd>{keys}</kbd><span>{label}</span></p>)}</div></div><footer><RotateCcw size={15}/><span>Your board saves locally in this browser.</span></footer></section></div>}
     </main>
   );
 }

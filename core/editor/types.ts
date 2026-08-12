@@ -9,6 +9,7 @@ export type Tool =
   | "freehand"
   | "text"
   | "note"
+  | "eraser"
   | "library";
 
 export type ElementKind =
@@ -24,10 +25,14 @@ export type ElementKind =
 
 export type TextAlign = "left" | "center" | "right";
 export type StrokeStyle = "solid" | "dashed" | "dotted";
+export type FillStyle = "hachure" | "cross-hatch" | "solid";
+export type FontFamily = "hand" | "sans" | "mono";
+export type ArrowEnd = "none" | "arrow" | "triangle";
 
 export interface ElementStyle {
   stroke: string;
   fill: string;
+  fillStyle: FillStyle;
   strokeWidth: number;
   strokeStyle: StrokeStyle;
   opacity: number;
@@ -35,11 +40,14 @@ export interface ElementStyle {
   corner: number;
   fontSize: number;
   textAlign: TextAlign;
+  fontFamily: FontFamily;
+  arrowEnd: ArrowEnd;
 }
 
 export interface Point {
   x: number;
   y: number;
+  pressure?: number;
 }
 
 interface BaseElement {

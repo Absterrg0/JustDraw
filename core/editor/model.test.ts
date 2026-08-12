@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { commitHistory, createHistory, redoHistory, undoHistory } from "./history";
-import { DEFAULT_STYLE, createElement, normalizeBounds, pointInElement, screenToWorld, zoomAt } from "./model";
+import { DEFAULT_STYLE, createElement, createFreehand, elementIntersectsBox, normalizeBounds, pointInElement, screenToWorld, zoomAt } from "./model";
 import { migrateLegacyDocument, parseDocument } from "./persistence";
+import { freehandOutlinePath, roughCacheSize, roughElementPaths } from "./rough";
 
 describe("editor model", () => {
   it("normalizes reverse drags and constrains squares", () => {
@@ -38,6 +39,35 @@ describe("editor model", () => {
     expect(pointInElement({ x: 50, y: 30 }, ellipse, 2)).toBe(true);
     expect(pointInElement({ x: 2, y: 2 }, ellipse, 2)).toBe(false);
   });
+
+  it("defaults new elements to authentic sketch and hand text styles", () => {
+    expect(DEFAULT_STYLE).toMatchObject({ fillStyle: "hachure", fontFamily: "hand", arrowEnd: "arrow" });
+  });
+
+  it("detects elements crossed by a marquee", () => {
+    const element = createElement("rectangle", { x: 40, y: 40 }, { x: 120, y: 90 });
+    expect(elementIntersectsBox(element, { x: 0, y: 0, width: 60, height: 60 })).toBe(true);
+    expect(elementIntersectsBox(element, { x: 200, y: 200, width: 20, height: 20 })).toBe(false);
+  });
+});
+
+describe("authentic rendering", () => {
+  it("produces stable cached Rough.js paths for the same seeded element", () => {
+    const element = { ...createElement("rectangle", { x: 0, y: 0 }, { x: 180, y: 100 }, { ...DEFAULT_STYLE, fill: "#fff0ed" }), seed: 4242 };
+    const before = roughCacheSize();
+    const first = roughElementPaths(element);
+    const second = roughElementPaths(element);
+    expect(second).toBe(first);
+    expect(first.length).toBeGreaterThan(1);
+    expect(roughCacheSize()).toBeGreaterThanOrEqual(before);
+  });
+
+  it("turns pressure samples and taps into filled freehand outlines", () => {
+    const stroke = createFreehand([{ x: 0, y: 0, pressure: .2 }, { x: 20, y: 8, pressure: .8 }, { x: 40, y: 0, pressure: .4 }]);
+    expect(stroke.points[1].pressure).toBe(.8);
+    expect(freehandOutlinePath(stroke.points, 3, false)).toMatch(/^M .+ Z$/);
+    expect(freehandOutlinePath([{ x: 5, y: 5 }], 3)).toContain("Z");
+  });
 });
 
 describe("persistence", () => {
@@ -50,6 +80,11 @@ describe("persistence", () => {
     const parsed = parseDocument(JSON.stringify({ version: 2, title: "Board", elements: [], viewport: { x: 1, y: 2, zoom: 99 } }));
     expect(parsed?.viewport.zoom).toBe(3);
     expect(parsed?.title).toBe("Board");
+  });
+
+  it("fills new style fields when reading an older version-2 document", () => {
+    const raw = JSON.stringify({ version: 2, title: "Old v2", viewport: { x: 0, y: 0, zoom: 1 }, elements: [{ id: "old", kind: "rectangle", x: 0, y: 0, width: 80, height: 50, seed: 7, style: { stroke: "#111", fill: "#eee", strokeWidth: 2 } }] });
+    expect(parseDocument(raw)?.elements[0].style).toMatchObject({ fillStyle: "hachure", fontFamily: "hand", arrowEnd: "arrow" });
   });
 
   it("migrates legacy rectangles", () => {

@@ -46,6 +46,7 @@ function parseElement(value: unknown): SceneElement | null {
       ...DEFAULT_STYLE,
       stroke: typeof styleValue.stroke === "string" ? styleValue.stroke : DEFAULT_STYLE.stroke,
       fill: typeof styleValue.fill === "string" ? styleValue.fill : DEFAULT_STYLE.fill,
+      fillStyle: ["hachure", "cross-hatch", "solid"].includes(String(styleValue.fillStyle)) ? styleValue.fillStyle : DEFAULT_STYLE.fillStyle,
       strokeWidth: finite(styleValue.strokeWidth, DEFAULT_STYLE.strokeWidth),
       opacity: finite(styleValue.opacity, DEFAULT_STYLE.opacity),
       roughness: finite(styleValue.roughness, DEFAULT_STYLE.roughness),
@@ -53,13 +54,15 @@ function parseElement(value: unknown): SceneElement | null {
       fontSize: finite(styleValue.fontSize, DEFAULT_STYLE.fontSize),
       strokeStyle: ["solid", "dashed", "dotted"].includes(String(styleValue.strokeStyle)) ? styleValue.strokeStyle : "solid",
       textAlign: ["left", "center", "right"].includes(String(styleValue.textAlign)) ? styleValue.textAlign : "center",
+      fontFamily: ["hand", "sans", "mono"].includes(String(styleValue.fontFamily)) ? styleValue.fontFamily : DEFAULT_STYLE.fontFamily,
+      arrowEnd: ["none", "arrow", "triangle"].includes(String(styleValue.arrowEnd)) ? styleValue.arrowEnd : DEFAULT_STYLE.arrowEnd,
     },
     ...(typeof value.label === "string" ? { label: value.label } : {}),
     ...(typeof value.iconKey === "string" ? { iconKey: value.iconKey } : {}),
   };
   if (kind === "freehand") {
     const points = Array.isArray(value.points)
-      ? value.points.filter(isRecord).map((point) => ({ x: finite(point.x), y: finite(point.y) }))
+      ? value.points.filter(isRecord).map((point) => ({ x: finite(point.x), y: finite(point.y), ...(typeof point.pressure === "number" ? { pressure: Math.min(1, Math.max(0, point.pressure)) } : {}) }))
       : [];
     if (points.length < 2) return null;
     return { ...base, kind, points } as SceneElement;
